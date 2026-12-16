@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.3';
+  const APP_VERSION = '1.5.4';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -465,6 +465,7 @@
         '<div class="row">' +
           (phone ? '<a class="btn" href="' + esc(telUrl(phone)) + '">Call</a><button type="button" class="btn" id="ctext">Text</button>' : '') +
           '<button type="button" class="btn" id="cemail">Email</button>' +
+          '<button type="button" class="btn primary" id="cbook">Book inspection</button>' +
           '<a class="btn navy" href="#/c/' + esc(c.id) + '/edit">Edit</a>' +
           '<button type="button" class="btn link danger-link" id="cdelete">Delete customer</button>' +
         '</div>' +
@@ -563,6 +564,12 @@
     if (cur) loadDocs(c, cur);
     loadTexts(c);
     $('#cdelete').onclick = () => deleteCustomerFlow(c);
+    $('#cbook').onclick = () => {
+      if (!guardDirty()) return;
+      // Start from the inspection time already saved on this job, if there is one.
+      const day = cur && cur.inspectionAt ? cur.inspectionAt.slice(0, 10) : '';
+      openBook(day, c, cur);
+    };
     const ct = $('#ctext'); if (ct) ct.onclick = () => openTexter(c, cur);
     const gd = $('#getdrive');
     if (gd) gd.onclick = async () => {
@@ -905,8 +912,8 @@
     $$('[data-book]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openBook(b.dataset.book); }; });
   }
 
-  function openBook(day, preset) {
-    const when = (day || todayStr()) + 'T09:00';
+  function openBook(day, preset, presetJob) {
+    const when = presetJob && presetJob.inspectionAt && presetJob.inspectionAt.length > 10 ? presetJob.inspectionAt.slice(0, 16) : (day || todayStr()) + 'T09:00';
     const html = '<form id="bform" novalidate>' +
       '<label class="f">Customer<input name="q" placeholder="Type a name, phone or address" autocomplete="off"' + (preset ? ' value="' + esc(preset.name) + '"' : '') + '></label>' +
       '<div id="bres" class="bres"></div>' +
@@ -928,7 +935,7 @@
       $$('[data-c]', m).forEach((b) => { b.onclick = () => { picked = custById(b.dataset.c); f.q.value = picked.name; draw(); }; });
       const js = picked ? jobsOf(picked.id).filter((j) => j.stage !== 'lost' && j.stage !== 'paid' && j.stage !== 'completed') : [];
       $('#bjobs', m).innerHTML = picked ? '<div class="f" style="margin-top:12px"><span>For which job?</span>' +
-        js.map((j, i) => '<label class="check"><input type="radio" name="job" value="' + esc(j.id) + '"' + (i === js.length - 1 ? ' checked' : '') + '> ' + esc(j.title) + ' <span class="muted">(' + esc(STAGE_NAME[j.stage]) + ')</span></label>').join('') +
+        js.map((j, i) => '<label class="check"><input type="radio" name="job" value="' + esc(j.id) + '"' + ((presetJob && js.some((x) => x.id === presetJob.id) ? j.id === presetJob.id : i === js.length - 1) ? ' checked' : '') + '> ' + esc(j.title) + ' <span class="muted">(' + esc(STAGE_NAME[j.stage]) + ')</span></label>').join('') +
         '<label class="check"><input type="radio" name="job" value=""' + (js.length ? '' : ' checked') + '> A new job: “Attic inspection”</label></div>' : '';
       const em = picked ? knownEmails(picked)[0] : null;
       f.confirm.disabled = !em;
