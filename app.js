@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.6.0';
+  const APP_VERSION = '1.6.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1734,7 +1734,11 @@
         const ag = await createSignDoc(c, j, 'report', built);
         await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') }).catch(() => {});
         // The CRM sends this email itself, so the photo link is a real "click here" link (links inside the PDF can't be tapped on the signing page).
-        if (mode === 'email') { await api('sendReport', { customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '' }); toast('Completion report emailed to ' + c.email); }
+        if (mode === 'email') {
+          const sr = await api('sendReport', { customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '' });
+          if (sr.job) { Object.assign(j, sr.job); saveCache(); } // the email also asks for a review
+          toast('Completion report emailed to ' + c.email);
+        }
         closeModal();
         if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
         delete S.activity[c.id];
