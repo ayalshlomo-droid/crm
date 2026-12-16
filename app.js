@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.0';
+  const APP_VERSION = '1.5.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
