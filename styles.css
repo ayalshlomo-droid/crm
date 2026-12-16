@@ -323,7 +323,7 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
   .mdots { display: none; }
   .legend { margin-left: 0; }
   .ph-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ph-add { width: 100%; }
+  .ph-btns { width: 100%; } .ph-btns .ph-add { flex: 1 1 40%; } .ph-btns .ph-add:last-child { flex-basis: 100%; }
 }
 @media (max-width: 420px) {
   .g2 { grid-template-columns: minmax(0, 1fr); }
@@ -373,3 +373,7 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 
 /* customer page: delete */
 .btn.link.danger-link { color: #b42318; }
+
+/* photos: take photo / record video / upload */
+.ph-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.ph-btns .ph-add { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }

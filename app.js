@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.5';
+  const APP_VERSION = '1.5.6';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1074,8 +1074,15 @@
     const ustage = defaultUploadStage(job);
     const upHtml = '<div class="ph-up"><span class="small muted">New photos go to:</span><div class="seg" role="group" aria-label="Stage for new photos">' +
       PSTAGES.map(([k, l]) => '<button type="button" data-ust="' + k + '" class="' + (ustage === k ? 'on' : '') + '" aria-pressed="' + (ustage === k) + '">' + l + '</button>').join('') + '</div>' +
-      '<label class="btn primary ph-add"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Take / add photos &amp; videos' +
-      '<input type="file" id="ph-input" accept="image/*,video/*" multiple hidden></label></div>' +
+      // "capture" makes the phone open its camera directly; those shots go to Drive and are not kept in the phone's gallery.
+      '<div class="ph-btns">' +
+        '<label class="btn primary ph-add"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Take photo' +
+          '<input type="file" class="ph-in" id="ph-cam" accept="image/*" capture="environment" hidden></label>' +
+        '<label class="btn primary ph-add"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="7" width="12" height="10" rx="2"/><path d="M15 11l6-3v8l-6-3z"/></svg> Record video' +
+          '<input type="file" class="ph-in" id="ph-vid" accept="video/*" capture="environment" hidden></label>' +
+        '<label class="btn ph-add">Upload from phone' +
+          '<input type="file" class="ph-in" id="ph-input" accept="image/*,video/*" multiple hidden></label>' +
+      '</div></div>' +
       '<div id="ph-progress" class="ph-progress" hidden></div>';
     const tabs = list.length ? '<div class="pills" style="margin:14px 0 10px">' + [['all', 'All', list.length]].concat(PSTAGES.map(([k, l]) => [k, l, n(k)])).concat(n('') ? [['', 'Other', n('')]] : []).map(([k, l, cnt]) =>
       '<button type="button" class="pill' + (filt === k ? ' on' : '') + '" data-pf="' + k + '">' + l + ' ' + cnt + '</button>').join('') + '</div>' : '';
@@ -1095,7 +1102,7 @@
     drawUploadProgress();
     $$('[data-ust]', body).forEach((b) => { b.onclick = () => { localStorage.setItem('crm.pstage.' + job.id, b.dataset.ust); drawPhotos(c, job); }; });
     $$('[data-pf]', body).forEach((b) => { b.onclick = () => { st.filter = b.dataset.pf; drawPhotos(c, job); }; });
-    $('#ph-input').addEventListener('change', (e) => { const files = Array.from(e.target.files || []); e.target.value = ''; if (files.length) queueUploads(c, job, files, defaultUploadStage(job)); });
+    $$('.ph-in', body).forEach((inp) => inp.addEventListener('change', (e) => { const files = Array.from(e.target.files || []); e.target.value = ''; if (files.length) queueUploads(c, job, files, defaultUploadStage(job)); }));
     $$('.ph-tile', body).forEach((t) => { t.onclick = () => openViewer(c, job, shown, shown.findIndex((p) => p.id === t.dataset.pid)); });
     if ($('#ph-share')) $('#ph-share').onclick = async () => {
       const b = $('#ph-share'); b.disabled = true; b.textContent = 'Creating…';
