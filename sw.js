@@ -1,7 +1,7 @@
 // AtticSafe CRM — lets the app open fast and with a weak signal. Data always comes live from Google.
-const CACHE = 'atticsafe-crm-v1.1.0';
+const CACHE = 'atticsafe-crm-v1.1.1';
 const ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/apple-touch-icon.png', 'brand/logo.png',
+  'icons/crm-192.png', 'icons/crm-apple-touch.png', 'brand/logo.png',
   'fonts/montserrat-latin-600-normal.woff2', 'fonts/montserrat-latin-700-normal.woff2'];
 
 self.addEventListener('install', (e) => {
