@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.9';
+  const APP_VERSION = '1.6.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1719,8 +1719,10 @@
           link = customerUrl(st.token);
         }
       }
+      reportLink = link;
       return buildReport(c, j, f.work.value, link);
     };
+    let reportLink = '';
     const run = async (btn, mode) => {
       $('#rerr', m).textContent = '';
       const label = btn.textContent; $$('button', f).forEach((b) => { b.disabled = true; }); btn.textContent = 'Making the PDF…';
@@ -1731,7 +1733,8 @@
         btn.textContent = 'Sending…';
         const ag = await createSignDoc(c, j, 'report', built);
         await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') }).catch(() => {});
-        if (mode === 'email') { await sapi('emailLink', { id: ag.id }); toast('Completion report emailed to ' + c.email); }
+        // The CRM sends this email itself, so the photo link is a real "click here" link (links inside the PDF can't be tapped on the signing page).
+        if (mode === 'email') { await api('sendReport', { customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '' }); toast('Completion report emailed to ' + c.email); }
         closeModal();
         if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
         delete S.activity[c.id];
@@ -1843,6 +1846,7 @@
       } catch (e) { /* photos are optional — the proposal still works */ }
     })();
     const saveDraft = () => {
+      if (f.dataset.sent === '1') return;
       const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked, photos: f.photos.checked };
       try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
     };
@@ -1908,6 +1912,7 @@
         Object.assign(j, out.job); saveCache();
         (S.proposals[c.id] = S.proposals[c.id] || []).unshift(out.proposal);
         delete S.activity[c.id];
+        clearTimeout(dt); f.dataset.sent = '1'; // a draft save still waiting must not bring the draft back
         localStorage.removeItem(draftKey); f.dataset.dirty = '';
         toast('Proposal sent to ' + to.join(', '));
         location.hash = '#/c/' + c.id + '/j/' + j.id;
