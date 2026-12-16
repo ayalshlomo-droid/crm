@@ -360,3 +360,9 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .pv-price { border: 2px solid var(--navy); border-radius: 10px; padding: 12px 16px; margin-bottom: 12px; color: var(--navy); }
 .pv-price .row { margin: 2px 0; }
 .pv-total { font-size: 22px; }
+
+/* your signature */
+.sigpad { position: relative; border: 2px dashed #9fb2c0; border-radius: 12px; background: #fff; }
+.sigpad canvas { display: block; width: 100%; height: auto; aspect-ratio: 3 / 1; touch-action: none; cursor: crosshair; }
+.sigline { position: absolute; left: 6%; right: 6%; bottom: 22%; border-top: 1.5px solid #9fb2c0; font-size: 11px; color: #8796a3; padding-top: 2px; pointer-events: none; }
+.mysig { max-height: 60px; max-width: 260px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }

@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.1';
+  const APP_VERSION = '1.5.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -127,7 +127,7 @@
   }
   async function refresh(quiet) {
     const out = await api('bootstrap');
-    S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.settings = out.settings || S.settings; S.loadedAt = Date.now();
+    S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.settings = out.settings || S.settings; if (out.mySignature !== undefined) S.mySig = out.mySignature; S.loadedAt = Date.now();
     saveCache();
     if (!quiet || !isEditing()) render();
     syncSigned().then(() => { if (!isEditing() && /^#?\/?(board)?$/.test(location.hash.replace(/^#\/?/, '')) ) render(); });
@@ -1400,6 +1400,8 @@
     const F = { reg: await pdf.embedFont(L.StandardFonts.Helvetica), bold: await pdf.embedFont(L.StandardFonts.HelveticaBold), ital: await pdf.embedFont(L.StandardFonts.HelveticaOblique) };
     let logo = null;
     try { logo = await pdf.embedPng(await fetch('brand/logo.png').then((r) => r.arrayBuffer())); } catch (e) { /* no logo */ }
+    let mySig = null; // the sender's own drawn signature (Settings → Your signature)
+    if (S.mySig) { try { mySig = await pdf.embedPng(Uint8Array.from(atob(S.mySig.split(',')[1]), (ch) => ch.charCodeAt(0))); } catch (e) { mySig = null; } }
     const W = 612, H = 792, M = 54, BOTTOM = 84;
     const navy = L.rgb(0, 0.243, 0.376), green = L.rgb(0.47, 0.74, 0.38), ink = L.rgb(0.08, 0.13, 0.17), gray = L.rgb(0.4, 0.43, 0.46);
     const w = { L, pdf, F, W, H, M, navy, green, ink, gray, pages: [], page: null, y: 0 };
@@ -1462,7 +1464,13 @@
       pg.drawText('Date', { x: x0, y: top - 92, size: 10, font: F.bold, color: navy });
       line(lx, top - 96, 120);
       pg.drawText('Contractor', { x: x1, y: top - 26, size: 10, font: F.bold, color: navy });
-      pg.drawText(pdfText(signer.display + ', Attic Safe'), { x: x1 + 70, y: top - 26, size: 13, font: F.ital, color: ink });
+      if (mySig) {
+        const r = Math.min(150 / mySig.width, 40 / mySig.height), sw = mySig.width * r, sh = mySig.height * r;
+        pg.drawImage(mySig, { x: x1 + 70, y: top - 29, width: sw, height: sh });
+        pg.drawText(pdfText(signer.display + ', Attic Safe'), { x: x1 + 70, y: top - 40, size: 7.5, font: F.reg, color: gray });
+      } else {
+        pg.drawText(pdfText(signer.display + ', Attic Safe'), { x: x1 + 70, y: top - 26, size: 13, font: F.ital, color: ink });
+      }
       line(x1 + 68, top - 30, 150);
       pg.drawText('Date', { x: x1, y: top - 62, size: 10, font: F.bold, color: navy });
       pg.drawText(new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }), { x: x1 + 70, y: top - 62, size: 11, font: F.reg, color: ink });
@@ -1645,6 +1653,7 @@
     if (!j.price) { toast('Add the price on the job first (and save it).', { bad: true }); return; }
     if (!String(j.scope || '').trim()) { toast('Add the scope of work on the job first (and save it).', { bad: true }); return; }
     const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the agreement has the right details.', { bad: true }); return; }
+    if (what !== 'preview' && !(await ensureMySig())) return;
     const label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
     try {
       const built = await buildAgreement(c, j);
@@ -1663,6 +1672,7 @@
 
   async function openReport(c, j, previewOnly) {
     const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the report has the right details.', { bad: true }); return; }
+    if (!previewOnly && !(await ensureMySig())) return;
     const st = j.photoJobId && S.photos[j.photoJobId];
     const pics = st ? st.list.filter((p) => !p.isVideo && (p.stage === 'before' || p.stage === 'after')) : [];
     const pre = pics.filter((p) => p.stage === 'before').slice(0, 2).concat(pics.filter((p) => p.stage === 'after').slice(0, 2)).map((p) => p.id);
@@ -1803,6 +1813,7 @@
       if (f.body.value.trim().length < 30) { err.textContent = 'Write the proposal first.'; f.body.focus(); return; }
       if (f.sign.checked && !String(f.price.value).replace(/[$,\s]/g, '')) { err.textContent = 'Add the price — it goes into the agreement.'; f.price.focus(); return; }
       if (f.sign.checked && !f.scope.value.trim()) { err.textContent = 'Add a short scope of work — it goes into the agreement.'; f.scope.focus(); return; }
+      if (f.sign.checked && !(await ensureMySig())) return;
       if (!confirm('Send this proposal to ' + to.join(', ') + '?')) return;
       const btn = $('#psend'); btn.disabled = true;
       try {
@@ -1834,6 +1845,9 @@
     const fld = (k, label, rows, hint) => '<label class="f" style="margin-top:12px">' + label + (hint ? ' <span class="hint">' + hint + '</span>' : '') +
       (rows ? '<textarea name="' + k + '" rows="' + rows + '">' + esc(st[k]) + '</textarea>' : '<input name="' + k + '" value="' + esc(st[k]) + '" autocomplete="off">') + '</label>';
     const html = '<h1 style="margin:0 0 4px">Settings</h1><p class="muted small" style="margin:0 0 16px">Shared by you and Oren.</p>' +
+      '<section class="card" style="max-width:900px;margin-bottom:18px"><h2>Your signature</h2><p class="muted small" style="margin:4px 0 12px">Goes on the contractor line of the agreements and completion reports <b>you</b> send, as ' + esc(S.user.display) + '. Oren draws his own when he signs in.</p>' +
+        '<div class="row">' + (S.mySig ? '<img class="mysig" src="' + esc(S.mySig) + '" alt="Your saved signature">' : '<span class="muted">No signature yet.</span>') +
+        '<span class="spacer"></span><button type="button" class="btn' + (S.mySig ? '' : ' primary') + '" id="drawsig">' + (S.mySig ? 'Draw it again' : 'Draw my signature') + '</button></div></section>' +
       '<form id="sform" class="card" style="max-width:900px" novalidate>' +
       '<h2>Service agreement</h2>' + fld('agreementFinePrint', 'Fine print', 18, 'Empty line between sections. A section’s first line is its title.') +
       '<h2 style="margin-top:22px">Completion report</h2>' + fld('reportFinePrint', 'Acceptance text', 6) +
@@ -1845,6 +1859,7 @@
     app.innerHTML = shell('settings', html);
     bindShell();
     const f = $('#sform');
+    $('#drawsig').onclick = () => openSigPad(() => { if (f.dataset.dirty !== '1') renderSettings(); });
     f.addEventListener('input', () => { f.dataset.dirty = '1'; $('#ssave').disabled = false; });
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1853,6 +1868,48 @@
       const b = $('#ssave'); b.disabled = true; b.textContent = 'Saving…';
       try { const out = await api('saveSettings', { settings: changes }); S.settings = out.settings; saveCache(); f.dataset.dirty = ''; toast('Settings saved'); b.textContent = 'Save settings'; }
       catch (err) { $('#serr').textContent = err.message; b.disabled = false; b.textContent = 'Save settings'; }
+    });
+  }
+
+  /* ---------------- your own signature (drawn once, used on every agreement and report you send) ---------------- */
+  function openSigPad(onSaved) {
+    const html = '<p class="muted small" style="margin:0 0 10px">Sign with your finger (or the mouse) as <b>' + esc(S.user.display) + '</b>. It goes on the contractor line of every agreement and completion report you send. Customers never see it anywhere else.</p>' +
+      '<div class="sigpad"><canvas width="1200" height="400" aria-label="Signature pad"></canvas><span class="sigline">Sign above the line</span></div>' +
+      '<p class="err" id="sgerr"></p><div class="row"><button type="button" class="btn" id="sgclear">Clear</button><span class="spacer"></span><button type="button" class="btn" data-close>Cancel</button><button type="button" class="btn primary" id="sgsave">Save my signature</button></div>';
+    const m = openModal('Your signature', html, { sticky: true });
+    const cv = $('canvas', m), cx = cv.getContext('2d');
+    cx.lineWidth = 6; cx.lineCap = 'round'; cx.lineJoin = 'round'; cx.strokeStyle = '#0b2a4a';
+    let drawing = false, last = null, inked = false;
+    const pt = (e) => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) * cv.width / r.width, y: (e.clientY - r.top) * cv.height / r.height }; };
+    cv.addEventListener('pointerdown', (e) => { e.preventDefault(); cv.setPointerCapture(e.pointerId); drawing = true; last = pt(e); cx.beginPath(); cx.arc(last.x, last.y, 3, 0, 7); cx.fillStyle = cx.strokeStyle; cx.fill(); inked = true; m.dataset.changed = '1'; });
+    cv.addEventListener('pointermove', (e) => { if (!drawing) return; const p = pt(e); cx.beginPath(); cx.moveTo(last.x, last.y); cx.lineTo(p.x, p.y); cx.stroke(); last = p; });
+    const stop = () => { drawing = false; };
+    cv.addEventListener('pointerup', stop); cv.addEventListener('pointercancel', stop);
+    $('#sgclear', m).onclick = () => { cx.clearRect(0, 0, cv.width, cv.height); inked = false; };
+    $('#sgsave', m).onclick = async (e) => {
+      if (!inked) { $('#sgerr', m).textContent = 'Draw your signature first.'; return; }
+      // Trim the empty space around the signature and make it small enough to store.
+      const d = cx.getImageData(0, 0, cv.width, cv.height).data;
+      let x0 = cv.width, y0 = cv.height, x1 = 0, y1 = 0;
+      for (let y = 0; y < cv.height; y += 2) for (let x = 0; x < cv.width; x += 2) if (d[(y * cv.width + x) * 4 + 3] > 20) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      const pad = 8; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(cv.width, x1 + pad); y1 = Math.min(cv.height, y1 + pad);
+      const w = x1 - x0, h = y1 - y0, sc = Math.min(1, 480 / w, 160 / h);
+      const out = document.createElement('canvas'); out.width = Math.max(1, Math.round(w * sc)); out.height = Math.max(1, Math.round(h * sc));
+      out.getContext('2d').drawImage(cv, x0, y0, w, h, 0, 0, out.width, out.height);
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Saving…';
+      try {
+        const r = await api('saveSignature', { image: out.toDataURL('image/png') });
+        S.mySig = r.mySignature; m.dataset.changed = ''; closeModal(); toast('Signature saved');
+        if (onSaved) onSaved();
+      } catch (err) { $('#sgerr', m).textContent = err.message; b.disabled = false; b.textContent = 'Save my signature'; }
+    };
+  }
+  // Before sending a document: make sure the sender has a signature on file.
+  function ensureMySig() {
+    if (S.mySig) return Promise.resolve(true);
+    return new Promise((ok) => {
+      if (!confirm('Before sending, draw your signature once. It goes on the contractor line of this and every future document you send.')) { ok(false); return; }
+      openSigPad(() => ok(true));
     });
   }
 
