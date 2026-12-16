@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.2';
+  const APP_VERSION = '1.5.3';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -389,17 +389,7 @@
     $('#add-contact').onclick = () => { $('#contacts').insertAdjacentHTML('beforeend', contactRow({}, n++)); form.dataset.dirty = '1'; };
     $('#contacts').addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) { b.parentElement.remove(); form.dataset.dirty = '1'; } });
     if (form.jstage) form.jinsp.addEventListener('change', () => { if (form.jinsp.value) form.jstage.value = 'inspection'; });
-    if (!isNew) $('#cdel').onclick = async () => {
-      const js = jobsOf(c.id);
-      if (!confirm('Delete ' + c.name + (js.length ? ' and ' + js.length + ' job' + (js.length > 1 ? 's' : '') : '') + ' and their notes?\n\nThis cannot be undone. (Photos and signed agreements in Drive are not touched.)')) return;
-      try {
-        await api('deleteCustomer', { id: c.id });
-        S.customers = S.customers.filter((x) => x.id !== c.id); S.jobs = S.jobs.filter((x) => x.customerId !== c.id); saveCache();
-        form.dataset.dirty = '';
-        toast(c.name + ' deleted');
-        location.hash = '#/customers';
-      } catch (err) { toast(err.message, { bad: true }); }
-    };
+    if (!isNew) $('#cdel').onclick = () => deleteCustomerFlow(c, () => { form.dataset.dirty = ''; });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const err = $('#ferr'); err.textContent = '';
@@ -476,6 +466,7 @@
           (phone ? '<a class="btn" href="' + esc(telUrl(phone)) + '">Call</a><button type="button" class="btn" id="ctext">Text</button>' : '') +
           '<button type="button" class="btn" id="cemail">Email</button>' +
           '<a class="btn navy" href="#/c/' + esc(c.id) + '/edit">Edit</a>' +
+          '<button type="button" class="btn link danger-link" id="cdelete">Delete customer</button>' +
         '</div>' +
       '</section>' +
       '<div class="two"><div class="main">' +
@@ -571,6 +562,7 @@
     if (cur) loadPhotos(c, cur);
     if (cur) loadDocs(c, cur);
     loadTexts(c);
+    $('#cdelete').onclick = () => deleteCustomerFlow(c);
     const ct = $('#ctext'); if (ct) ct.onclick = () => openTexter(c, cur);
     const gd = $('#getdrive');
     if (gd) gd.onclick = async () => {
@@ -867,7 +859,7 @@
           // The day is tappable (shows that day below); each name is its own link straight to the customer's page.
           return '<div role="button" tabindex="0" class="mday' + (d.getMonth() !== month ? ' other' : '') + (s === today ? ' today' : '') + (s === sel ? ' sel' : '') + '" data-pick="' + s + '" aria-label="' + esc(d.toDateString() + ', ' + list.length + ' item' + (list.length === 1 ? '' : 's')) + '">' +
             '<span class="mnum">' + d.getDate() + '</span>' +
-            '<span class="mchips">' + list.slice(0, 3).map((e) => '<a class="mchip ' + e.kind + '" href="#/c/' + esc(e.cust.id) + '/j/' + esc(e.job.id) + '" title="' + esc(e.cust.name + ' — open customer') + '">' + esc((e.kind === 'insp' ? e.time.replace(':00', '').replace(' ', '').toLowerCase() + ' ' : '') + e.cust.name.split(' ')[0]) + '</a>').join('') +
+            '<span class="mchips">' + list.slice(0, 3).map((e) => '<a class="mchip ' + e.kind + '" href="#/c/' + esc(e.cust.id) + '/j/' + esc(e.job.id) + '" title="' + esc(e.cust.name + ' — open customer') + '">' + (e.kind === 'insp' ? '<span class="mt">' + esc(e.time.replace(':00', '').replace(' ', '').toLowerCase()) + ' </span>' : '') + esc(e.cust.name.split(' ')[0]) + '</a>').join('') +
             (list.length > 3 ? '<span class="more">+' + (list.length - 3) + ' more</span>' : '') + '</span>' +
             '<span class="mdots">' + list.slice(0, 5).map((e) => '<i class="' + e.kind + '"></i>').join('') + '</span></div>';
         }).join('') + '</div></div>' +
@@ -1869,6 +1861,20 @@
       try { const out = await api('saveSettings', { settings: changes }); S.settings = out.settings; saveCache(); f.dataset.dirty = ''; toast('Settings saved'); b.textContent = 'Save settings'; }
       catch (err) { $('#serr').textContent = err.message; b.disabled = false; b.textContent = 'Save settings'; }
     });
+  }
+
+  /* ---------------- delete a customer (from their page or the Edit screen) ---------------- */
+  async function deleteCustomerFlow(c, before) {
+    const js = jobsOf(c.id);
+    if (!confirm('Delete ' + c.name + (js.length ? ' and ' + js.length + ' job' + (js.length > 1 ? 's' : '') : '') + ' and their notes from the CRM?\n\nThis cannot be undone. Photos and signed agreements in Google Drive are kept.')) return;
+    try {
+      await api('deleteCustomer', { id: c.id });
+      S.customers = S.customers.filter((x) => x.id !== c.id); S.jobs = S.jobs.filter((x) => x.customerId !== c.id); saveCache();
+      delete S.activity[c.id];
+      if (before) before();
+      toast(c.name + ' deleted');
+      location.hash = '#/customers';
+    } catch (err) { toast(err.message, { bad: true }); }
   }
 
   /* ---------------- your own signature (drawn once, used on every agreement and report you send) ---------------- */

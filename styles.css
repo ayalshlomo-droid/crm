@@ -314,9 +314,13 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
   .wday { min-height: 0; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: start; }
   .wday-h { flex-direction: column; align-items: flex-start; gap: 0; margin: 0; }
   .wday-h .addbtn { margin: 6px 0 0; }
-  .mday { min-height: 54px; padding: 4px; }
-  .mchips { display: none; }
-  .mdots { display: flex; }
+  .mday { min-height: 70px; padding: 3px 2px; gap: 2px; }
+  .mnum { font-size: 12px; padding-left: 2px; }
+  .mchips { display: flex; gap: 2px; }
+  .mchip { font-size: 9.5px; line-height: 1.25; padding: 2px 2px; border-radius: 3px; }
+  .mchip .mt { display: none; }
+  .mchips .more { font-size: 9px; padding-left: 2px; }
+  .mdots { display: none; }
   .legend { margin-left: 0; }
   .ph-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .ph-add { width: 100%; }
@@ -366,3 +370,6 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .sigpad canvas { display: block; width: 100%; height: auto; aspect-ratio: 3 / 1; touch-action: none; cursor: crosshair; }
 .sigline { position: absolute; left: 6%; right: 6%; bottom: 22%; border-top: 1.5px solid #9fb2c0; font-size: 11px; color: #8796a3; padding-top: 2px; pointer-events: none; }
 .mysig { max-height: 60px; max-width: 260px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+
+/* customer page: delete */
+.btn.link.danger-link { color: #b42318; }
