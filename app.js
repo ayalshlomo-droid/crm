@@ -21,7 +21,8 @@
     user: null, users: [], customers: [], jobs: [],
     loadedAt: 0, activity: {},
     who: localStorage.getItem('crm.who') || 'all',
-    showLost: false, q: '',
+    showLost: false, q: '', emails: {},
+    calMode: localStorage.getItem('crm.calMode') || 'month', calDate: '', calDay: '', calShow: 'both',
   };
   const app = document.getElementById('app');
 
@@ -146,6 +147,7 @@
       '<a class="brand" href="#/board"><span class="brand-logo"><img src="brand/logo.png" alt=""></span><span class="brand-name">AtticSafe CRM</span></a>' +
       '<nav class="nav" aria-label="Main">' +
         '<a href="#/board" class="' + (active === 'board' ? 'on' : '') + '">Board</a>' +
+        '<a href="#/calendar" class="' + (active === 'calendar' ? 'on' : '') + '">Calendar</a>' +
         '<a href="#/customers" class="' + (active === 'customers' ? 'on' : '') + '">Customers</a>' +
         '<a href="#/new" class="' + (active === 'new' ? 'on' : '') + '">+ New</a>' +
       '</nav>' +
@@ -444,6 +446,7 @@
         '<label class="f">Handled by<select name="owner">' + S.users.map((u) => '<option value="' + esc(u.id) + '"' + (j.owner === u.id ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select></label>' +
       '</div>' +
       '<div class="row" style="margin-top:14px"><button class="btn primary" id="jsave" disabled>Save job</button><span class="muted small" id="jstate"></span><span class="spacer"></span>' +
+      (j.inspectionAt ? '<button type="button" class="btn" id="jconfirm">Email inspection confirmation</button>' : '') +
       '<button type="button" class="btn link" id="jdel">Delete this job</button></div></form>';
   }
 
@@ -466,7 +469,7 @@
         '</div>' +
         '<div class="row">' +
           (phone ? '<a class="btn" href="' + esc(telUrl(phone)) + '">Call</a><a class="btn" href="sms:' + esc(String(phone).replace(/[^\d+]/g, '')) + '">Text</a>' : '') +
-          (c.email ? '<a class="btn" href="mailto:' + esc(c.email) + '">Email</a>' : '') +
+          '<button type="button" class="btn" id="cemail">Email</button>' +
           '<a class="btn navy" href="#/c/' + esc(c.id) + '/edit">Edit</a>' +
         '</div>' +
       '</section>' +
@@ -482,6 +485,8 @@
             jobForm(cur)
             : '<p class="muted">No jobs yet. Tap + New job.</p>') +
         '</section>' +
+        '<section class="card"><div class="row"><h2>Emails</h2><span class="muted small">with this customer, from atticsafe@gmail.com</span><span class="spacer"></span><button type="button" class="btn" id="cemail2">Write email</button></div>' +
+          '<div id="emails" style="margin-top:12px"><div class="muted small">Loading…</div></div></section>' +
         '<section class="coming"><b style="color:var(--navy)">Coming next:</b> this job’s photos and videos (from the photo app), the proposal, the service agreement and the completion report will show up right here.</section>' +
       '</div>' +
       '<aside class="side card"><h2>Timeline</h2><p class="muted small" style="margin:2px 0 12px">Notes and changes, newest first.</p>' +
@@ -555,6 +560,14 @@
       btn.disabled = false; btn.textContent = 'Add note';
     });
     loadTimeline(c.id);
+    loadEmails(c);
+    $('#cemail').onclick = () => openCompose(c, cur);
+    $('#cemail2').onclick = () => openCompose(c, cur);
+    const jc = $('#jconfirm');
+    if (jc) jc.onclick = () => {
+      if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the email has the right time.', { bad: true }); return; }
+      openCompose(c, cur, { template: 'insp' });
+    };
   }
 
   function guardDirty() {
@@ -595,12 +608,328 @@
     });
   }
 
+  /* ---------------- dialogs ---------------- */
+  function openModal(title, bodyHtml, opts) {
+    closeModal();
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-wrap';
+    wrap.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title">' + esc(title) + '</h2>' +
+      '<button type="button" class="x" data-close aria-label="Close">×</button></div><div class="modal-body">' + bodyHtml + '</div></div>';
+    document.body.appendChild(wrap);
+    document.body.classList.add('noscroll');
+    wrap.sticky = !!(opts && opts.sticky);
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap && !wrap.sticky) closeModal(); });
+    $$('[data-close]', wrap).forEach((b) => { b.onclick = () => closeModal(); });
+    const first = $('input:not([type=checkbox]):not([disabled]), textarea, select', wrap);
+    if (first) setTimeout(() => first.focus(), 30);
+    return wrap;
+  }
+  document.addEventListener('keydown', (e) => {
+    const m = $('.modal-wrap');
+    if (e.key !== 'Escape' || !m) return;
+    if (m.sticky && m.dataset.changed === '1' && !confirm('Close without sending? What you wrote will be lost.')) return;
+    closeModal();
+  });
+  function closeModal() {
+    const m = $('.modal-wrap');
+    if (m) { m.remove(); document.body.classList.remove('noscroll'); }
+  }
+
+  /* ---------------- email ---------------- */
+  const firstName = (c) => String(c.name || '').trim().split(/\s+/)[0] || 'there';
+  function longDate(s) { const d = parseLocal(s); return d ? d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }) : ''; }
+  function timeOf(s) { const d = parseLocal(s); return d && s.length > 10 ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''; }
+  const PHONE = '(512) 766-9089';
+  const TEMPLATES = {
+    blank: { name: 'Blank', make: (c) => ({ subject: '', body: 'Hi ' + firstName(c) + ',\n\n' }) },
+    insp: {
+      name: 'Inspection confirmation',
+      make: (c, j) => ({
+        subject: 'Your attic inspection – ' + (j && j.inspectionAt ? longDate(j.inspectionAt) + ' at ' + timeOf(j.inspectionAt) : '[date]'),
+        body: 'Hi ' + firstName(c) + ',\n\nThank you for choosing Attic Safe! This email confirms your attic inspection:\n\n' +
+          'Date: ' + (j && j.inspectionAt ? longDate(j.inspectionAt) : '[date]') + '\nTime: ' + (j && j.inspectionAt ? timeOf(j.inspectionAt) : '[time]') +
+          '\nAddress: ' + (c.address || '[address]') + '\n\n' +
+          'Please make sure we can get to the attic opening (for example, clear the closet or the spot in the garage under it), and keep pets away from that area while we work.\n\n' +
+          'If you need to change the time, just reply to this email or call us at ' + PHONE + '.\n\nSee you soon!',
+      }),
+    },
+    followup: {
+      name: 'Proposal follow-up',
+      make: (c) => ({
+        subject: 'Following up on your attic proposal',
+        body: 'Hi ' + firstName(c) + ',\n\nI wanted to follow up on the proposal I sent' + (c.address ? ' for ' + c.address : '') + '. Do you have any questions I can answer, or would you like to go ahead and schedule the work?\n\n' +
+          'Just reply to this email or call me at ' + PHONE + '.',
+      }),
+    },
+  };
+
+  function knownEmails(c) {
+    const list = [];
+    if (c.email) list.push({ email: c.email, label: c.name });
+    (c.contacts || []).forEach((x) => { if (x.email && !list.some((y) => y.email.toLowerCase() === x.email.toLowerCase())) list.push({ email: x.email, label: x.name + (x.role ? ' (' + x.role + ')' : '') }); });
+    return list;
+  }
+
+  function openCompose(c, job, opts) {
+    opts = opts || {};
+    const emails = knownEmails(c);
+    const tpl = TEMPLATES[opts.template || 'blank'];
+    const start = opts.reply ? { subject: 'Re: ' + opts.reply.subject.replace(/^re:\s*/i, ''), body: 'Hi ' + firstName(c) + ',\n\n' } : tpl.make(c, job);
+    const html = '<form id="mform" novalidate>' +
+      '<div class="f"><span>To</span><div class="tolist">' +
+        (emails.length ? emails.map((e, i) => '<label class="check"><input type="checkbox" name="to" value="' + esc(e.email) + '"' + (i === 0 ? ' checked' : '') + '> ' + esc(e.label) + ' <span class="muted">' + esc(e.email) + '</span></label>').join('') : '<span class="muted small">No email saved for this customer — type one below.</span>') +
+        '<input name="extra" type="email" placeholder="Another email address (optional)" autocomplete="off" aria-label="Another email address"></div></div>' +
+      (opts.reply ? '<p class="muted small" style="margin:10px 0 0">Replying in the same conversation: <b>' + esc(opts.reply.subject) + '</b></p>'
+        : '<label class="f" style="margin-top:12px">Template<select name="tpl">' + Object.keys(TEMPLATES).map((k) => '<option value="' + k + '"' + ((opts.template || 'blank') === k ? ' selected' : '') + '>' + esc(TEMPLATES[k].name) + '</option>').join('') + '</select></label>' +
+          '<label class="f" style="margin-top:12px">Subject<input name="subject" value="' + esc(start.subject) + '" autocomplete="off"></label>') +
+      '<label class="f" style="margin-top:12px">Message<textarea name="body" rows="12" style="min-height:240px">' + esc(start.body) + '</textarea></label>' +
+      '<p class="muted small" style="margin:8px 0 0">Sent from <b>atticsafe@gmail.com</b>. Your signature is added at the end: “Best regards, ' + esc(S.user.display || S.user.name) + ' · Attic Safe · ' + PHONE + '”.</p>' +
+      '<p class="err" id="merr"></p>' +
+      '<div class="row"><button class="btn primary" id="msend">Send email</button><button type="button" class="btn" data-close>Cancel</button></div></form>';
+    const m = openModal(opts.reply ? 'Reply to ' + c.name : 'Email ' + c.name, html, { sticky: true });
+    const f = $('#mform', m);
+    let touched = false;
+    f.body.addEventListener('input', () => { touched = true; m.dataset.changed = '1'; });
+    if (f.tpl) f.tpl.addEventListener('change', () => {
+      if (touched && !confirm('Replace what you wrote with the template?')) { return; }
+      const t = TEMPLATES[f.tpl.value].make(c, job);
+      f.subject.value = t.subject; f.body.value = t.body; touched = false;
+    });
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#merr', m); err.textContent = '';
+      const to = $$('input[name=to]:checked', f).map((x) => x.value);
+      if (f.extra.value.trim()) to.push(f.extra.value.trim());
+      if (!to.length) { err.textContent = 'Pick or type at least one email address.'; return; }
+      const subject = f.subject ? f.subject.value.trim() : opts.reply.subject;
+      if (!subject) { err.textContent = 'Add a subject.'; f.subject.focus(); return; }
+      if (/\[(date|time|address)\]/.test(f.body.value + subject)) { err.textContent = 'Fill in the [date]/[time]/[address] parts first (save the inspection time on the job).'; return; }
+      const btn = $('#msend', m); btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const out = await api('sendEmail', { customerId: c.id, jobId: job ? job.id : '', to, subject, body: f.body.value, threadId: opts.reply ? opts.reply.id : '' });
+        closeModal();
+        toast('Email sent to ' + to.join(', '));
+        if (out.entry) { (S.activity[c.id] = S.activity[c.id] || []).unshift(out.entry); drawTimeline(c.id); }
+        delete S.emails[c.id];
+        setTimeout(() => loadEmails(c), 2500); // Gmail needs a moment to show the new message
+        if (opts.onSent) opts.onSent();
+      } catch (e2) {
+        btn.disabled = false; btn.textContent = 'Send email';
+        err.textContent = /too many times|quota/i.test(e2.message) ? 'Gmail’s daily sending limit is reached. Try again tomorrow, or send this one from Gmail.' : e2.message;
+      }
+    });
+  }
+
+  async function loadEmails(c) {
+    const box = $('#emails');
+    if (!box) return;
+    if (!knownEmails(c).length) { box.innerHTML = '<div class="muted small">Add an email address to this customer to see your emails with them here.</div>'; return; }
+    if (S.emails[c.id]) drawEmails(c);
+    try {
+      const out = await api('emails', { customerId: c.id });
+      S.emails[c.id] = out.threads;
+      drawEmails(c);
+    } catch (err) {
+      if ($('#emails') && !S.emails[c.id]) $('#emails').innerHTML = '<div class="err">' + esc(err.message) + '</div>';
+    }
+  }
+  function drawEmails(c) {
+    const box = $('#emails');
+    if (!box) return;
+    const list = S.emails[c.id] || [];
+    box.innerHTML = list.length ? list.map((t, i) =>
+      '<div class="em' + (t.waiting ? ' waiting' : '') + '"><div style="min-width:0;flex:1">' +
+        '<div class="em-subj">' + esc(t.subject) + (t.count > 1 ? ' <span class="muted">(' + t.count + ')</span>' : '') + (t.waiting ? ' <span class="chip s-proposal">Customer wrote last</span>' : '') + '</div>' +
+        '<div class="em-snip">' + esc(t.snippet) + '</div>' +
+        '<div class="tl-when">' + esc(ago(t.lastAt)) + ' · ' + esc(t.lastFrom === 'us' ? 'from Attic Safe' : 'from ' + t.lastFrom.replace(/<.*>/, '').trim()) + '</div></div>' +
+        '<div class="em-act"><button type="button" class="btn" data-reply="' + i + '">Reply</button><a class="btn" href="' + esc(t.link) + '" target="_blank" rel="noopener">Open in Gmail</a></div></div>').join('')
+      : '<div class="muted small">No emails with ' + esc(knownEmails(c).map((x) => x.email).join(', ')) + ' yet.</div>';
+    $$('[data-reply]', box).forEach((b) => {
+      b.onclick = () => {
+        const js = jobsOf(c.id);
+        openCompose(c, js[js.length - 1], { reply: list[Number(b.dataset.reply)] });
+      };
+    });
+  }
+
+  /* ---------------- calendar ---------------- */
+  const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+
+  function calEvents(from, to) {
+    const out = [];
+    S.jobs.forEach((j) => {
+      if (j.stage === 'lost') return;
+      if (S.who !== 'all' && j.owner !== S.who) return;
+      const c = custById(j.customerId); if (!c) return;
+      if (S.calShow !== 'job' && j.inspectionAt) {
+        const d = j.inspectionAt.slice(0, 10);
+        if (d >= from && d <= to) out.push({ kind: 'insp', date: d, sort: j.inspectionAt, time: timeOf(j.inspectionAt), job: j, cust: c });
+      }
+      if (S.calShow !== 'insp' && j.jobDate) {
+        const end = j.endDate && j.endDate >= j.jobDate ? j.endDate : j.jobDate;
+        let d = parseLocal(j.jobDate), n = 0;
+        const total = Math.round((parseLocal(end) - d) / 86400000) + 1;
+        while (ymd(d) <= end && n < 60) {
+          const s = ymd(d);
+          if (s >= from && s <= to) out.push({ kind: 'job', date: s, sort: s + 'T00:00', time: total > 1 ? 'Day ' + (n + 1) + ' of ' + total : 'Job', job: j, cust: c });
+          d = addDays(d, 1); n++;
+        }
+      }
+    });
+    return out.sort((a, b) => (a.sort < b.sort ? -1 : 1));
+  }
+  function evHtml(e, compact) {
+    const multi = jobsOf(e.cust.id).length > 1;
+    return '<a class="ev ' + e.kind + '" href="#/c/' + esc(e.cust.id) + '/j/' + esc(e.job.id) + '" title="' + esc(e.cust.name + ' — ' + (e.kind === 'insp' ? 'inspection' : e.job.title)) + '">' +
+      '<span class="ev-t">' + esc(e.time) + '</span> <span class="ev-n">' + esc(compact ? e.cust.name.split(' ')[0] + (e.cust.name.split(' ')[1] ? ' ' + e.cust.name.split(' ')[1][0] + '.' : '') : e.cust.name) + '</span>' +
+      (compact ? '' : '<span class="ev-s">' + esc(e.kind === 'insp' ? 'Inspection · ' + cityOf(e.cust.address) : (multi ? e.job.title + ' · ' : '') + cityOf(e.cust.address)) + '</span>') + '</a>';
+  }
+
+  function renderCalendar() {
+    const anchor = parseLocal(S.calDate) || new Date();
+    const mode = S.calMode;
+    let from, to, heading, days = [];
+    if (mode === 'week') {
+      const start = addDays(anchor, -anchor.getDay());
+      for (let i = 0; i < 7; i++) days.push(addDays(start, i));
+      from = ymd(days[0]); to = ymd(days[6]);
+      const sameMonth = days[0].getMonth() === days[6].getMonth();
+      heading = days[0].toLocaleDateString('en-US', { month: 'long', day: 'numeric' }) + ' – ' + days[6].toLocaleDateString('en-US', sameMonth ? { day: 'numeric' } : { month: 'long', day: 'numeric' }) + ', ' + days[6].getFullYear();
+    } else {
+      const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+      const start = addDays(first, -first.getDay());
+      for (let i = 0; i < 42; i++) days.push(addDays(start, i));
+      from = ymd(days[0]); to = ymd(days[41]);
+      heading = first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    }
+    const evs = calEvents(from, to);
+    const by = {};
+    evs.forEach((e) => { (by[e.date] = by[e.date] || []).push(e); });
+    const today = todayStr();
+    const month = anchor.getMonth();
+    const sel = S.calDay && S.calDay >= from && S.calDay <= to ? S.calDay : (today >= from && today <= to ? today : from);
+
+    let grid;
+    if (mode === 'week') {
+      grid = '<div class="cal-week">' + days.map((d) => {
+        const s = ymd(d), list = by[s] || [];
+        return '<div class="wday' + (s === today ? ' today' : '') + '" data-day="' + s + '"><div class="wday-h"><span>' + d.toLocaleDateString('en-US', { weekday: 'short' }) + '</span><b>' + d.getDate() + '</b>' +
+          '<button type="button" class="addbtn" data-book="' + s + '" aria-label="Book an inspection on ' + esc(d.toDateString()) + '">+</button></div>' +
+          '<div class="evs">' + (list.length ? list.map((e) => evHtml(e, false)).join('') : '<div class="none">—</div>') + '</div></div>';
+      }).join('') + '</div>';
+    } else {
+      grid = '<div class="cal-month"><div class="dow">' + ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((n) => '<span>' + n + '</span>').join('') + '</div><div class="mgrid">' +
+        days.map((d) => {
+          const s = ymd(d), list = by[s] || [];
+          return '<button type="button" class="mday' + (d.getMonth() !== month ? ' other' : '') + (s === today ? ' today' : '') + (s === sel ? ' sel' : '') + '" data-pick="' + s + '" aria-label="' + esc(d.toDateString() + ', ' + list.length + ' item' + (list.length === 1 ? '' : 's')) + '">' +
+            '<span class="mnum">' + d.getDate() + '</span>' +
+            '<span class="mchips">' + list.slice(0, 3).map((e) => '<span class="mchip ' + e.kind + '">' + esc((e.kind === 'insp' ? e.time.replace(':00', '').replace(' ', '').toLowerCase() + ' ' : '') + e.cust.name.split(' ')[0]) + '</span>').join('') +
+            (list.length > 3 ? '<span class="more">+' + (list.length - 3) + ' more</span>' : '') + '</span>' +
+            '<span class="mdots">' + list.slice(0, 5).map((e) => '<i class="' + e.kind + '"></i>').join('') + '</span></button>';
+        }).join('') + '</div></div>' +
+        '<section class="card dayview"><div class="row"><h2>' + esc(longDate(sel)) + '</h2><span class="spacer"></span><button type="button" class="btn" data-book="' + sel + '">+ Book inspection this day</button></div>' +
+        '<div class="evs" style="margin-top:10px">' + ((by[sel] || []).length ? by[sel].map((e) => evHtml(e, false)).join('') : '<div class="muted small">Nothing booked.</div>') + '</div></section>';
+    }
+
+    const noDate = S.jobs.filter((j) => (S.who === 'all' || j.owner === S.who) && ((j.stage === 'inspection' && !j.inspectionAt) || ((j.stage === 'signed' || j.stage === 'scheduled') && !j.jobDate)));
+    const html = '<div class="page-head"><div><h1>' + esc(heading) + '</h1><p class="muted small" style="margin:6px 0 0">Only in the CRM — nothing goes to your personal calendar.</p></div>' +
+      '<div class="row"><div class="seg" role="group" aria-label="View">' +
+        '<button type="button" data-mode="week" class="' + (mode === 'week' ? 'on' : '') + '" aria-pressed="' + (mode === 'week') + '">Week</button>' +
+        '<button type="button" data-mode="month" class="' + (mode === 'month' ? 'on' : '') + '" aria-pressed="' + (mode === 'month') + '">Month</button></div>' +
+        '<button type="button" class="btn" data-nav="-1" aria-label="Previous">‹</button><button type="button" class="btn" data-nav="0">Today</button><button type="button" class="btn" data-nav="1" aria-label="Next">›</button>' +
+        '<button type="button" class="btn primary" data-book="">+ Book inspection</button></div></div>' +
+      '<div class="row" style="margin-bottom:12px">' +
+        [['both', 'Everything'], ['insp', 'Inspections'], ['job', 'Jobs']].map(([id, l]) => '<button type="button" class="pill' + (S.calShow === id ? ' on' : '') + '" data-show="' + id + '" aria-pressed="' + (S.calShow === id) + '">' + l + '</button>').join('') +
+        '<span style="width:10px"></span>' +
+        [['all', 'Everyone']].concat(S.users.map((u) => [u.id, u.name])).map(([id, l]) => '<button type="button" class="pill' + (S.who === id ? ' on' : '') + '" data-who="' + esc(id) + '" aria-pressed="' + (S.who === id) + '">' + esc(l) + '</button>').join('') +
+        '<span class="legend"><i class="insp"></i>Inspection <i class="job"></i>Job</span></div>' +
+      grid +
+      (noDate.length ? '<section class="card" style="margin-top:16px"><h2>Needs a date</h2><div class="nodate">' + noDate.map((j) => {
+        const c = custById(j.customerId) || { name: '?' };
+        return '<a class="chip" href="#/c/' + esc(j.customerId) + '/j/' + esc(j.id) + '">' + esc(c.name) + ' · ' + esc(j.stage === 'inspection' ? 'inspection time' : 'job date') + '</a>';
+      }).join('') + '</div></section>' : '');
+    app.innerHTML = shell('calendar', html);
+    bindShell();
+    $$('[data-mode]').forEach((b) => { b.onclick = () => { S.calMode = b.dataset.mode; localStorage.setItem('crm.calMode', S.calMode); renderCalendar(); }; });
+    $$('[data-show]').forEach((b) => { b.onclick = () => { S.calShow = b.dataset.show; renderCalendar(); }; });
+    $$('[data-who]').forEach((b) => { b.onclick = () => { S.who = b.dataset.who; localStorage.setItem('crm.who', S.who); renderCalendar(); }; });
+    $$('[data-nav]').forEach((b) => {
+      b.onclick = () => {
+        const n = Number(b.dataset.nav);
+        if (!n) { S.calDate = today; S.calDay = today; }
+        else if (mode === 'week') S.calDate = ymd(addDays(anchor, 7 * n));
+        else { S.calDate = ymd(new Date(anchor.getFullYear(), anchor.getMonth() + n, 1)); S.calDay = ''; }
+        renderCalendar();
+      };
+    });
+    $$('[data-pick]').forEach((b) => { b.onclick = () => { S.calDay = b.dataset.pick; renderCalendar(); }; });
+    $$('[data-book]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openBook(b.dataset.book); }; });
+  }
+
+  function openBook(day, preset) {
+    const when = (day || todayStr()) + 'T09:00';
+    const html = '<form id="bform" novalidate>' +
+      '<label class="f">Customer<input name="q" placeholder="Type a name, phone or address" autocomplete="off"' + (preset ? ' value="' + esc(preset.name) + '"' : '') + '></label>' +
+      '<div id="bres" class="bres"></div>' +
+      '<p class="muted small" style="margin:6px 0 0">New customer? <a href="#/new" id="bnew">Add them first</a> — you can book the inspection on the same screen.</p>' +
+      '<div id="bjobs"></div>' +
+      '<label class="f" style="margin-top:12px">Inspection date &amp; time<input name="when" type="datetime-local" value="' + esc(when) + '" required></label>' +
+      '<label class="check" style="margin-top:12px"><input type="checkbox" name="confirm" checked> <span id="bconf">Email the customer a confirmation</span></label>' +
+      '<p class="err" id="berr"></p>' +
+      '<div class="row"><button class="btn primary" id="bsave">Book inspection</button><button type="button" class="btn" data-close>Cancel</button></div></form>';
+    const m = openModal('Book an inspection', html);
+    const f = $('#bform', m);
+    let picked = preset || null, userUnticked = false;
+    $('#bnew', m).onclick = () => closeModal();
+    f.confirm.addEventListener('change', () => { userUnticked = !f.confirm.checked; });
+    const draw = () => {
+      const q = f.q.value.trim().toLowerCase(), dg = q.replace(/\D/g, '');
+      const hits = picked ? [] : S.customers.filter((c) => q && (c.name.toLowerCase().includes(q) || (c.address || '').toLowerCase().includes(q) || (dg.length >= 3 && String(c.phone).replace(/\D/g, '').includes(dg)))).slice(0, 6);
+      $('#bres', m).innerHTML = hits.map((c) => '<button type="button" class="bhit" data-c="' + esc(c.id) + '"><b>' + esc(c.name) + '</b> <span class="muted">' + esc(c.address || c.phone || '') + '</span></button>').join('');
+      $$('[data-c]', m).forEach((b) => { b.onclick = () => { picked = custById(b.dataset.c); f.q.value = picked.name; draw(); }; });
+      const js = picked ? jobsOf(picked.id).filter((j) => j.stage !== 'lost' && j.stage !== 'paid' && j.stage !== 'completed') : [];
+      $('#bjobs', m).innerHTML = picked ? '<div class="f" style="margin-top:12px"><span>For which job?</span>' +
+        js.map((j, i) => '<label class="check"><input type="radio" name="job" value="' + esc(j.id) + '"' + (i === js.length - 1 ? ' checked' : '') + '> ' + esc(j.title) + ' <span class="muted">(' + esc(STAGE_NAME[j.stage]) + ')</span></label>').join('') +
+        '<label class="check"><input type="radio" name="job" value=""' + (js.length ? '' : ' checked') + '> A new job: “Attic inspection”</label></div>' : '';
+      const em = picked ? knownEmails(picked)[0] : null;
+      f.confirm.disabled = !em;
+      f.confirm.checked = !!em && !userUnticked;
+      $('#bconf', m).textContent = em ? 'Email ' + em.email + ' a confirmation' : (picked ? 'No email saved — no confirmation will be sent' : 'Email the customer a confirmation');
+    };
+    f.q.addEventListener('input', () => { if (picked && f.q.value !== picked.name) picked = null; draw(); });
+    draw();
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#berr', m); err.textContent = '';
+      if (!picked) { err.textContent = 'Pick a customer from the list.'; f.q.focus(); return; }
+      if (!f.when.value) { err.textContent = 'Pick the date and time.'; return; }
+      const jobId = ($('input[name=job]:checked', f) || {}).value || '';
+      const old = S.jobs.find((x) => x.id === jobId);
+      const btn = $('#bsave', m); btn.disabled = true; btn.textContent = 'Booking…';
+      try {
+        const job = old ? { id: old.id, customerId: picked.id, inspectionAt: f.when.value, stage: old.stage === 'lead' ? 'inspection' : old.stage }
+          : { customerId: picked.id, title: 'Attic inspection', stage: 'inspection', inspectionAt: f.when.value, owner: picked.owner || S.user.id };
+        const out = await api('saveJob', { job });
+        if (old) Object.assign(old, out.job); else S.jobs.push(out.job);
+        saveCache(); delete S.activity[picked.id];
+        const sendIt = f.confirm.checked;
+        closeModal();
+        S.calDay = f.when.value.slice(0, 10); S.calDate = S.calDay;
+        render();
+        toast('Inspection booked: ' + picked.name + ', ' + fmtDateTime(out.job.inspectionAt));
+        if (sendIt) openCompose(picked, out.job, { template: 'insp' });
+      } catch (e2) { btn.disabled = false; btn.textContent = 'Book inspection'; err.textContent = e2.message; }
+    });
+  }
+
   /* ---------------- router ---------------- */
   function render() {
     if (!S.pin || !S.user) return renderLogin();
     const h = location.hash.replace(/^#\/?/, '');
     const p = h.split('/');
     if (p[0] === 'customers') return renderCustomers();
+    if (p[0] === 'calendar') return renderCalendar();
     if (p[0] === 'new') return renderCustomerForm('');
     if (p[0] === 'c' && p[1]) {
       if (p[2] === 'edit') return renderCustomerForm(p[1]);
@@ -617,6 +946,7 @@
       return;
     }
     lastHash = location.hash;
+    closeModal();
     window.scrollTo(0, 0);
     render();
   });
