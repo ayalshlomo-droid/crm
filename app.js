@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.6';
+  const APP_VERSION = '1.5.7';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1735,6 +1735,21 @@
     return String(body || '').replace(/\r/g, '').split(/\n\s*\n/).filter((p) => p.trim()).map((p) => isHeadingPara(p) ? propHeadingHtml(p) : '<p>' + esc(p.trim()).replace(/\n/g, '<br>') + '</p>').join('');
   }
 
+  // Makes a photo small enough to put inside an email (returns plain base64 JPEG).
+  function shrinkJpeg(dataUrl, max) {
+    return new Promise((ok, bad) => {
+      const im = new Image();
+      im.onload = () => {
+        const sc = Math.min(1, max / Math.max(im.width, im.height));
+        const cv = document.createElement('canvas'); cv.width = Math.round(im.width * sc); cv.height = Math.round(im.height * sc);
+        cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+        ok(cv.toDataURL('image/jpeg', 0.82).split(',')[1]);
+      };
+      im.onerror = () => bad(new Error('A photo could not be added. Try again, or untick the photos.'));
+      im.src = dataUrl;
+    });
+  }
+
   function renderProposal(cid, jid) {
     const c = custById(cid), j = S.jobs.find((x) => x.id === jid);
     if (!c || !j) return renderMissing();
@@ -1757,6 +1772,7 @@
         '<label class="f">Scope for the agreement<textarea name="scope" rows="5" placeholder="Short list of the work — goes into the service agreement">' + esc(draft.scope != null ? draft.scope : j.scope) + '</textarea></label>' +
         '<label class="check"><input type="checkbox" name="sign"' + (draft.sign === false ? '' : ' checked') + '><span>Add the <b>Approve &amp; Sign</b> button (makes the service agreement)</span></label>' +
         '<label class="check"><input type="checkbox" name="fin"' + (draft.fin === false ? '' : ' checked') + '><span>Include the financing link</span></label>' +
+        '<label class="check" id="pphotos-row" hidden><input type="checkbox" name="photos"' + (draft.photos === false ? '' : ' checked') + '><span id="pphotos-lbl">Include the inspection photos</span></label>' +
         '<div class="row"><button type="button" class="btn" id="pagree">Preview agreement</button><span class="spacer"></span><button class="btn primary" id="psend">Send proposal</button></div>' +
         '<p class="err" id="perr"></p><p class="muted small" id="pdraft"></p>' +
       '</aside>' +
@@ -1772,9 +1788,15 @@
     app.innerHTML = shell('customers', html);
     bindShell();
     const f = $('#pform');
+    let inspPics = []; // this customer's Before photos (taken at the inspection)
+    const withPhotos = () => f.photos.checked && inspPics.length > 0;
     const foot = () => {
       const pr = Number(String(f.price.value).replace(/[$,\s]/g, '')) || 0, dp = Number(String(f.deposit.value).replace(/[$,\s]/g, '')) || 0;
       $('#pfoot').innerHTML = '<span class="pv-tag">Added automatically</span>' +
+        (withPhotos() ? '<div class="pv-photos"><h3 class="pv-h" style="margin-top:0">Photos from your inspection</h3><div class="pv-pgrid">' +
+          inspPics.slice(0, 6).map((p) => '<img alt="" data-tid="' + esc(p.id) + '"' + (thumbsCache.get(p.id) ? ' src="' + thumbsCache.get(p.id) + '"' : '') + '>').join('') + '</div>' +
+          '<span class="pv-btn navy">See all your photos</span>' +
+          '<p class="small muted" style="margin:6px 0 0">This is your personal photo page. We use the same link to add photos during the work and after it is finished, so you can follow every step.' + (inspPics.length > 6 ? ' (The email shows 6 photos; the link has all ' + inspPics.length + '.)' : '') + '</p></div>' : '') +
         (pr > 0 ? '<div class="pv-price"><div class="row"><b>Total Project Price</b><span class="spacer"></span><b class="pv-total">' + esc(money(pr)) + '</b></div>' +
           (dp > 0 ? '<div class="row small muted"><span>Deposit</span><span class="spacer"></span><span>' + esc(money(dp)) + '</span></div><div class="row small muted"><span>Balance due upon completion</span><span class="spacer"></span><span>' + esc(money(pr - dp)) + '</span></div>' : '') + '</div>'
           : '<div class="pv-price muted small">Add the price on the left and it shows here, above the Approve &amp; Sign button.</div>') +
@@ -1785,12 +1807,30 @@
         '<p>Best regards,<br><b>' + esc(S.user.display) + '</b><br>Attic Safe — Austin’s Trusted Attic &amp; Home Efficiency Experts<br>' + PHONE + ' · atticsafe.com</p>';
     };
     foot();
+    // Find the photos taken at the inspection (Before), to put in the proposal.
+    (async () => {
+      try {
+        if (!j.photoJobId) await ensurePhotoLink(j).catch(() => {});
+        if (!j.photoJobId || !PHOTO_API) return;
+        let ps = S.photos[j.photoJobId];
+        if (!ps || Date.now() - ps.at > 60000) {
+          const r = await papi('jobPhotos', { jobId: j.photoJobId }, 60000);
+          ps = S.photos[j.photoJobId] = { list: r.job.photos || [], token: r.job.shareToken || '', url: r.job.url, at: Date.now(), filter: ps ? ps.filter : 'all' };
+        }
+        inspPics = ps.list.filter((p) => !p.isVideo && p.stage === 'before');
+        if (!inspPics.length || !$('#pphotos-row')) return;
+        $('#pphotos-row').hidden = false;
+        $('#pphotos-lbl').textContent = 'Include the ' + inspPics.length + ' inspection photo' + (inspPics.length === 1 ? '' : 's') + ' (with a link to all of them)';
+        foot();
+        loadThumbs(inspPics.slice(0, 6).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
+      } catch (e) { /* photos are optional — the proposal still works */ }
+    })();
     const saveDraft = () => {
-      const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked };
+      const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked, photos: f.photos.checked };
       try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
     };
     let dt; f.addEventListener('input', (e) => { f.dataset.dirty = '1'; if (e.target === f.price || e.target === f.deposit) foot(); clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
-    f.addEventListener('change', (e) => { if (e.target.name === 'sign' || e.target.name === 'fin') foot(); saveDraft(); });
+    f.addEventListener('change', (e) => { if (['sign', 'fin', 'photos'].indexOf(e.target.name) >= 0) { foot(); if (e.target.name === 'photos') loadThumbs(inspPics.slice(0, 6).map((p) => p.id).filter((id) => !thumbsCache.has(id))); } saveDraft(); });
     api('proposals', {}).then((r) => {
       const sel = $('#pstart'); if (!sel) return;
       r.proposals.forEach((p, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = (custById(p.customerId) || { name: '?' }).name + ' — ' + p.title + ' (' + new Date(p.sentAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ')'; sel.appendChild(o); });
@@ -1833,8 +1873,21 @@
           const ag = await createSignDoc(c, j, 'agreement', await buildAgreement(c, j));
           agreementId = ag.id; signLink = signLinkOf(ag.id);
         }
+        let photos = [], photosLink = '';
+        if (withPhotos()) {
+          btn.textContent = 'Adding the photos…';
+          const ps = S.photos[j.photoJobId];
+          if (!ps.token) ps.token = (await papi('share', { jobId: j.photoJobId })).token;
+          photosLink = customerUrl(ps.token);
+          // The customer's photo page shows only photos marked "Customer sees", so the inspection photos get marked.
+          const hidden = inspPics.filter((p) => !p.shown);
+          for (let i = 0; i < hidden.length; i += 4) {
+            await Promise.all(hidden.slice(i, i + 4).map((p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })));
+          }
+          for (const p of inspPics.slice(0, 6)) photos.push(await shrinkJpeg((await papi('image', { id: p.id }, 90000)).image, 640));
+        }
         btn.textContent = 'Sending…';
-        const out = await api('sendProposal', { customerId: c.id, jobId: j.id, to, subject: f.subject.value, title: f.title.value, body: f.body.value, financing: f.fin.checked, signLink, agreementId });
+        const out = await api('sendProposal', { customerId: c.id, jobId: j.id, to, subject: f.subject.value, title: f.title.value, body: f.body.value, financing: f.fin.checked, signLink, agreementId, photos, photosLink });
         Object.assign(j, out.job); saveCache();
         (S.proposals[c.id] = S.proposals[c.id] || []).unshift(out.proposal);
         delete S.activity[c.id];

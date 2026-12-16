@@ -377,3 +377,9 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 /* photos: take photo / record video / upload */
 .ph-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .ph-btns .ph-add { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+
+/* proposal preview: inspection photos */
+.pv-photos { margin-bottom: 14px; }
+.pv-pgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.pv-pgrid img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: #e7edf1; }
+.pv-btn.navy { background: var(--navy); color: #fff; }
