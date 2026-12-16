@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.8';
+  const APP_VERSION = '1.5.9';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1537,7 +1537,7 @@
     return w.finish(fields);
   }
 
-  async function buildReport(c, j, workText, photos) {
+  async function buildReport(c, j, workText, photoLink) {
     const st = S.settings || {};
     const w = await pdfWriter(st.footerLine);
     w.header('COMPLETION REPORT');
@@ -1547,23 +1547,23 @@
       ['Project Start Date', fmtD(wdList(j).length ? wdList(j)[0].date : j.jobDate)], ['Project Completion Date', fmtD(wdList(j).length ? lastWorkDay(j).date : (j.endDate || j.jobDate))]], w.M, w.W - 2 * w.M);
     w.heading('WORK PERFORMED');
     w.text(workText || '-', { size: 10, lh: 13.5, after: 4 });
-    if (photos.length) {
-      w.heading('BEFORE & AFTER PHOTOS');
-      const cw = (w.W - 2 * w.M - 12) / 2, ch = cw * 0.72;
-      for (let i = 0; i < photos.length; i += 2) {
-        w.ensure(ch + 22); w.y -= 4;
-        for (let k = 0; k < 2 && i + k < photos.length; k++) {
-          const p = photos[i + k], x = w.M + k * (cw + 12);
-          try {
-            const bytes = Uint8Array.from(atob(p.data.split(',')[1]), (ch2) => ch2.charCodeAt(0));
-            const img = /^data:image\/png/.test(p.data) ? await w.pdf.embedPng(bytes) : await w.pdf.embedJpg(bytes);
-            const r = Math.min(cw / img.width, ch / img.height), iw = img.width * r, ih = img.height * r;
-            w.page.drawImage(img, { x: x + (cw - iw) / 2, y: w.y - ch + (ch - ih) / 2, width: iw, height: ih });
-          } catch (e) { w.page.drawText('(photo could not be added)', { x: x + 8, y: w.y - ch / 2, size: 9, font: w.F.ital, color: w.gray }); }
-          w.page.drawText(PSTAGE_NAME[p.stage || ''] + (p.date ? ' - ' + p.date : ''), { x, y: w.y - ch - 12, size: 8.5, font: w.F.bold, color: w.navy });
-        }
-        w.y -= ch + 18;
+    // Photos: a link to the customer's photo page (all Before, During and After) instead of pictures in the PDF.
+    if (photoLink) {
+      w.heading('PROJECT PHOTOS');
+      w.text('See all the before, during and after photos of your project here:', { size: 10, lh: 13.5 });
+      const url = photoLink === 'preview' ? 'Your personal photo link is added when the report is sent.' : photoLink;
+      const size = 10.5, font = photoLink === 'preview' ? w.F.ital : w.F.bold;
+      w.ensure(18); w.y -= 15;
+      const tw = Math.min(font.widthOfTextAtSize(pdfText(url), size), w.W - 2 * w.M);
+      w.page.drawText(pdfText(url), { x: w.M, y: w.y + 3, size, font, color: photoLink === 'preview' ? w.gray : w.L.rgb(0.05, 0.35, 0.7), maxWidth: w.W - 2 * w.M });
+      if (photoLink !== 'preview') {
+        w.page.drawLine({ start: { x: w.M, y: w.y + 1.5 }, end: { x: w.M + tw, y: w.y + 1.5 }, thickness: 0.6, color: w.L.rgb(0.05, 0.35, 0.7) });
+        // A real, tappable link in the PDF.
+        const annot = w.pdf.context.register(w.pdf.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [w.M, w.y - 1, w.M + tw, w.y + 13], Border: [0, 0, 0], A: { Type: 'Action', S: 'URI', URI: w.L.PDFString.of(photoLink) } }));
+        const annots = w.page.node.lookup(w.L.PDFName.of('Annots'));
+        if (annots) annots.push(annot); else w.page.node.set(w.L.PDFName.of('Annots'), w.pdf.context.obj([annot]));
       }
+      w.y -= 6;
     }
     w.heading('FINAL PAYMENT SUMMARY');
     w.rows([['Total Project Cost', money(j.price) || '-'], ['Deposit Previously Paid', money(j.deposit) || '$0'], ['Balance Paid Today', money(balanceOf(j)) || '-']], w.M, w.W - 2 * w.M);
@@ -1687,14 +1687,18 @@
   async function openReport(c, j, previewOnly) {
     const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the report has the right details.', { bad: true }); return; }
     if (!previewOnly && !(await ensureMySig())) return;
-    const st = j.photoJobId && S.photos[j.photoJobId];
-    const pics = st ? st.list.filter((p) => !p.isVideo && (p.stage === 'before' || p.stage === 'after')) : [];
-    const pre = pics.filter((p) => p.stage === 'before').slice(0, 2).concat(pics.filter((p) => p.stage === 'after').slice(0, 2)).map((p) => p.id);
+    // The report links to the customer's photo page instead of carrying pictures.
+    let st = j.photoJobId && S.photos[j.photoJobId];
+    if (j.photoJobId && !st) {
+      try { const r = await papi('jobPhotos', { jobId: j.photoJobId }, 60000); st = S.photos[j.photoJobId] = { list: r.job.photos || [], token: r.job.shareToken || '', url: r.job.url, at: Date.now(), filter: 'all' }; } catch (e) { st = null; }
+    }
+    const all = st ? st.list : [];
+    const nPh = all.filter((p) => !p.isVideo).length, nVid = all.length - nPh;
     const html = '<form id="rform">' +
       '<label class="f">Work performed<textarea name="work" rows="6">' + esc(j.scope || '') + '</textarea></label>' +
-      '<div class="f" style="margin-top:12px"><span>Photos in the report <span class="muted">(up to 4)</span></span>' +
-      (pics.length ? '<div class="ph-grid" style="margin-top:6px">' + pics.slice(0, 24).map((p) => '<label class="ph-tile pick"><img alt="" data-tid="' + esc(p.id) + '"' + (thumbsCache.get(p.id) ? ' src="' + thumbsCache.get(p.id) + '"' : '') + '><input type="checkbox" name="pic" value="' + esc(p.id) + '"' + (pre.indexOf(p.id) >= 0 ? ' checked' : '') + ' aria-label="' + esc(PSTAGE_NAME[p.stage] + ' photo ' + p.date) + '"><span class="eye">' + esc(PSTAGE_NAME[p.stage]) + '</span></label>').join('') + '</div>'
-        : '<div class="muted small">No Before/After photos for this customer yet' + (j.photoJobId ? '' : ' (photos load on the job card)') + '.</div>') + '</div>' +
+      (all.length ? '<label class="check" style="margin-top:12px"><input type="checkbox" name="plink" checked><span>Add the link to all the photos (Before, During and After) — ' + nPh + ' photo' + (nPh === 1 ? '' : 's') + (nVid ? ' and ' + nVid + ' video' + (nVid === 1 ? '' : 's') : '') +
+          '<br><span class="muted small">When you send, every photo and video of this customer becomes visible on their photo page.</span></span></label>'
+        : '<p class="muted small" style="margin:12px 0 0">No photos for this customer yet, so the report has no photo link.</p>') +
       '<div class="grid g3" style="margin-top:12px"><div class="f"><span>Total</span><div class="balance">' + esc(money(j.price) || '—') + '</div></div><div class="f"><span>Deposit paid</span><div class="balance">' + esc(money(j.deposit) || '$0') + '</div></div><div class="f"><span>Balance paid today</span><div class="balance">' + esc(money(balanceOf(j)) || '—') + '</div></div></div>' +
       '<p class="muted small">Prices come from the job. Change them on the job card if needed.</p>' +
       '<p class="err" id="rerr"></p>' +
@@ -1702,23 +1706,28 @@
       '<button type="button" class="btn" id="rnow">Sign now on this phone</button>' + (c.email ? '<button type="button" class="btn primary" id="rmail">Email to ' + esc(c.email) + '</button>' : '') + '</div></form>';
     const m = openModal('Completion report · ' + c.name, html, { sticky: true });
     m.querySelector('.modal').classList.add('wide');
-    loadThumbs(pics.slice(0, 24).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
     const f = $('#rform', m);
-    f.addEventListener('change', (e) => { if (e.target.name === 'pic' && $$('input[name=pic]:checked', f).length > 4) { e.target.checked = false; toast('Up to 4 photos'); } });
-    const build = async () => {
-      const order = { before: 0, during: 1, after: 2 };
-      const ids = $$('input[name=pic]:checked', f).map((x) => x.value)
-        .sort((a, b2) => (order[(pics.find((p) => p.id === a) || {}).stage] || 0) - (order[(pics.find((p) => p.id === b2) || {}).stage] || 0));
-      const photos = [];
-      for (const id of ids) { const p = pics.find((x) => x.id === id); const r = await papi('image', { id }, 90000); photos.push(Object.assign({ data: r.image }, p)); }
-      return buildReport(c, j, f.work.value, photos);
+    const build = async (preview) => {
+      let link = '';
+      if (f.plink && f.plink.checked) {
+        if (preview) link = st.token ? customerUrl(st.token) : 'preview';
+        else {
+          if (!st.token) st.token = (await papi('share', { jobId: j.photoJobId })).token;
+          // Show everything (Before, During, After) on the customer's photo page.
+          const hidden = st.list.filter((p) => !p.shown);
+          for (let i = 0; i < hidden.length; i += 4) await Promise.all(hidden.slice(i, i + 4).map((p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })));
+          link = customerUrl(st.token);
+        }
+      }
+      return buildReport(c, j, f.work.value, link);
     };
     const run = async (btn, mode) => {
       $('#rerr', m).textContent = '';
       const label = btn.textContent; $$('button', f).forEach((b) => { b.disabled = true; }); btn.textContent = 'Making the PDF…';
       try {
-        const built = await build();
+        const built = await build(mode === 'preview');
         if (mode === 'preview') { openPdf(built.bytes, 'Completion Report - ' + c.name + '.pdf'); return; }
+        if ($('#ph-body')) drawPhotos(c, j); // the photos now show "Customer sees"
         btn.textContent = 'Sending…';
         const ag = await createSignDoc(c, j, 'report', built);
         await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') }).catch(() => {});
