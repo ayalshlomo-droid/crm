@@ -3,6 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
+  const APP_VERSION = '1.2.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -154,7 +155,7 @@
       '<div class="top-right">' +
         '<form class="search-top" id="top-search" role="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>' +
         '<input name="q" type="search" placeholder="Search name, phone, address" aria-label="Search customers" value="' + esc(S.q) + '"></form>' +
-        '<button class="me" id="me" type="button" title="Signed in as ' + esc(S.user ? S.user.name : '') + ' — tap to sign out">' + esc(S.user ? S.user.name : '') + '</button>' +
+        '<button class="me" id="me" type="button" title="Signed in as ' + esc(S.user ? S.user.name : '') + ' — tap to sign out (CRM version ' + APP_VERSION + ')">' + esc(S.user ? S.user.name : '') + '</button>' +
       '</div></header><main class="page">' + inner + '</main>';
   }
 
@@ -959,6 +960,24 @@
     try { await refresh(true); } catch (e) { /* stay on cached data */ }
   }
   document.addEventListener('visibilitychange', maybeRefresh);
+
+  // Pick up new versions of the app by itself (phones keep a saved copy to open fast).
+  let updating = false;
+  async function checkForUpdate() {
+    if (updating || document.hidden) return;
+    try {
+      const v = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then((r) => r.json());
+      if (v && v.version && v.version !== APP_VERSION) {
+        updating = true;
+        if ('serviceWorker' in navigator) { const reg = await navigator.serviceWorker.getRegistration(); if (reg) await reg.update().catch(() => {}); }
+        if (isEditing() || $('.modal-wrap')) { toast('A new version of the CRM is ready — it loads when you finish.'); updating = false; return; }
+        location.reload();
+      }
+    } catch (e) { /* offline */ }
+  }
+  document.addEventListener('visibilitychange', checkForUpdate);
+  setInterval(checkForUpdate, 300000);
+  setTimeout(checkForUpdate, 1500);
   setInterval(maybeRefresh, 120000);
 
   /* ---------------- start ---------------- */

@@ -1,5 +1,5 @@
 // AtticSafe CRM — lets the app open fast and with a weak signal. Data always comes live from Google.
-const CACHE = 'atticsafe-crm-v1.1.1';
+const CACHE = 'atticsafe-crm-v1.2.0';
 const ASSETS = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/crm-192.png', 'icons/crm-apple-touch.png', 'brand/logo.png',
   'fonts/montserrat-latin-600-normal.woff2', 'fonts/montserrat-latin-700-normal.woff2'];
@@ -18,9 +18,11 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  if (new URL(req.url).pathname.endsWith('version.json')) return; // always live
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const fromNet = fetch(req).then((res) => {
+    // no-cache: always ask GitHub whether the file changed (it answers quickly when it didn't)
+    const fromNet = fetch(req, { cache: 'no-cache' }).then((res) => {
       if (res && res.ok) cache.put(req, res.clone());
       return res;
     });
