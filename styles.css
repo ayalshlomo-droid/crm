@@ -233,6 +233,31 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .nodate { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .nodate .chip { text-decoration: none; padding: 6px 10px; }
 
+
+/* ---------- photos ---------- */
+.ph-up { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ph-add { cursor: pointer; }
+.ph-progress { margin-top: 10px; font-size: 14px; color: var(--navy); font-weight: 600; }
+.ph-progress .bar { height: 6px; background: #e3eaef; border-radius: 3px; margin-top: 6px; overflow: hidden; }
+.ph-progress .bar i { display: block; height: 100%; background: var(--green); transition: width .3s; }
+.ph-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.ph-tile { position: relative; aspect-ratio: 1; border: 0; padding: 0; border-radius: 8px; overflow: hidden; background: #e3eaef; }
+.ph-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ph-tile img:not([src]) { visibility: hidden; }
+.ph-tile .play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 26px; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+.ph-tile .eye { position: absolute; left: 4px; bottom: 4px; background: var(--green); color: var(--green-ink); font-size: 10px; font-weight: 700; border-radius: 4px; padding: 1px 5px; }
+.ph-tile:focus-visible { outline: 3px solid var(--navy); }
+.ph-link { margin-top: 14px; border-top: 1px solid #edf1f4; padding-top: 12px; }
+.linkbox { flex: 1 1 240px; min-width: 0; height: 42px; border: 1px solid var(--line-strong); border-radius: 9px; padding: 0 10px; font-size: 14px; background: #f6f9fb; }
+.modal.wide { max-width: 980px; }
+.viewer .vimg { position: relative; background: #0d1b24; border-radius: 10px; min-height: 240px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.viewer .vimg img { max-width: 100%; max-height: 70vh; display: block; }
+.vload { position: absolute; left: 10px; bottom: 10px; color: #fff; font-size: 12px; background: rgba(0,0,0,.5); padding: 3px 8px; border-radius: 6px; }
+.vplay { position: absolute; }
+.vnav { position: absolute; top: 50%; transform: translateY(-50%); width: 46px; height: 46px; border-radius: 23px; border: 0; background: rgba(255,255,255,.9); color: var(--navy); font-size: 28px; line-height: 1; }
+.vnav.prev { left: 10px; } .vnav.next { right: 10px; }
+.vinfo { margin-top: 12px; }
+
 /* ---------- phone ---------- */
 @media (max-width: 760px) {
   body { font-size: 16px; }
@@ -266,6 +291,8 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
   .mchips { display: none; }
   .mdots { display: flex; }
   .legend { margin-left: 0; }
+  .ph-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ph-add { width: 100%; }
 }
 @media (max-width: 420px) {
   .g2 { grid-template-columns: minmax(0, 1fr); }

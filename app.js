@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -22,7 +22,7 @@
     user: null, users: [], customers: [], jobs: [],
     loadedAt: 0, activity: {},
     who: localStorage.getItem('crm.who') || 'all',
-    showLost: false, q: '', emails: {},
+    showLost: false, q: '', emails: {}, photos: {},
     calMode: localStorage.getItem('crm.calMode') || 'month', calDate: '', calDay: '', calShow: 'both',
   };
   const app = document.getElementById('app');
@@ -302,6 +302,7 @@
       const out = await api('saveJob', { job: { id: j.id, customerId: j.customerId, stage } });
       Object.assign(j, out.job); saveCache();
       delete S.activity[j.customerId];
+      ensurePhotoLink(j).catch(() => {});
       if (!(opts && opts.quiet)) toast((custById(j.customerId) || {}).name + ' → ' + STAGE_NAME[stage], { undo: () => setStage(jobId, before.stage, { quiet: true }) });
       render();
     } catch (err) {
@@ -486,9 +487,10 @@
             jobForm(cur)
             : '<p class="muted">No jobs yet. Tap + New job.</p>') +
         '</section>' +
+        (cur ? photoSectionHtml(cur) : '') +
         '<section class="card"><div class="row"><h2>Emails</h2><span class="muted small">with this customer, from atticsafe@gmail.com</span><span class="spacer"></span><button type="button" class="btn" id="cemail2">Write email</button></div>' +
           '<div id="emails" style="margin-top:12px"><div class="muted small">Loading…</div></div></section>' +
-        '<section class="coming"><b style="color:var(--navy)">Coming next:</b> this job’s photos and videos (from the photo app), the proposal, the service agreement and the completion report will show up right here.</section>' +
+        '<section class="coming"><b style="color:var(--navy)">Coming next:</b> the proposal, the service agreement and the completion report will show up right here.</section>' +
       '</div>' +
       '<aside class="side card"><h2>Timeline</h2><p class="muted small" style="margin:2px 0 12px">Notes and changes, newest first.</p>' +
         '<form id="nform"><label class="f"><span>Add a note</span><textarea name="text" rows="3" style="min-height:70px" placeholder="Called — wants to start after the holidays…"></textarea></label>' +
@@ -562,6 +564,7 @@
     });
     loadTimeline(c.id);
     loadEmails(c);
+    if (cur) loadPhotos(c, cur);
     $('#cemail').onclick = () => openCompose(c, cur);
     $('#cemail2').onclick = () => openCompose(c, cur);
     const jc = $('#jconfirm');
@@ -654,6 +657,14 @@
           'If you need to change the time, just reply to this email or call us at ' + PHONE + '.\n\nSee you soon!',
       }),
     },
+    photos: {
+      name: 'Photos of your attic',
+      make: (c, j, o) => ({
+        subject: 'Photos of your attic',
+        body: 'Hi ' + firstName(c) + ',\n\nHere are the photos of your attic' + (c.address ? ' at ' + c.address : '') + ':\n\n' + ((o && o.link) || '[photo link]') + '\n\n' +
+          'You can open the link on your phone or computer and swipe through the photos. Let me know if you have any questions.',
+      }),
+    },
     followup: {
       name: 'Proposal follow-up',
       make: (c) => ({
@@ -675,7 +686,7 @@
     opts = opts || {};
     const emails = knownEmails(c);
     const tpl = TEMPLATES[opts.template || 'blank'];
-    const start = opts.reply ? { subject: 'Re: ' + opts.reply.subject.replace(/^re:\s*/i, ''), body: 'Hi ' + firstName(c) + ',\n\n' } : tpl.make(c, job);
+    const start = opts.reply ? { subject: 'Re: ' + opts.reply.subject.replace(/^re:\s*/i, ''), body: 'Hi ' + firstName(c) + ',\n\n' } : tpl.make(c, job, opts);
     const html = '<form id="mform" novalidate>' +
       '<div class="f"><span>To</span><div class="tolist">' +
         (emails.length ? emails.map((e, i) => '<label class="check"><input type="checkbox" name="to" value="' + esc(e.email) + '"' + (i === 0 ? ' checked' : '') + '> ' + esc(e.label) + ' <span class="muted">' + esc(e.email) + '</span></label>').join('') : '<span class="muted small">No email saved for this customer — type one below.</span>') +
@@ -693,7 +704,7 @@
     f.body.addEventListener('input', () => { touched = true; m.dataset.changed = '1'; });
     if (f.tpl) f.tpl.addEventListener('change', () => {
       if (touched && !confirm('Replace what you wrote with the template?')) { return; }
-      const t = TEMPLATES[f.tpl.value].make(c, job);
+      const t = TEMPLATES[f.tpl.value].make(c, job, opts);
       f.subject.value = t.subject; f.body.value = t.body; touched = false;
     });
     f.addEventListener('submit', async (e) => {
@@ -704,7 +715,7 @@
       if (!to.length) { err.textContent = 'Pick or type at least one email address.'; return; }
       const subject = f.subject ? f.subject.value.trim() : opts.reply.subject;
       if (!subject) { err.textContent = 'Add a subject.'; f.subject.focus(); return; }
-      if (/\[(date|time|address)\]/.test(f.body.value + subject)) { err.textContent = 'Fill in the [date]/[time]/[address] parts first (save the inspection time on the job).'; return; }
+      if (/\[(date|time|address|photo link)\]/.test(f.body.value + subject)) { err.textContent = 'Fill in the [date]/[time]/[address] parts first (save the inspection time on the job).'; return; }
       const btn = $('#msend', m); btn.disabled = true; btn.textContent = 'Sending…';
       try {
         const out = await api('sendEmail', { customerId: c.id, jobId: job ? job.id : '', to, subject, body: f.body.value, threadId: opts.reply ? opts.reply.id : '' });
@@ -913,6 +924,7 @@
           : { customerId: picked.id, title: 'Attic inspection', stage: 'inspection', inspectionAt: f.when.value, owner: picked.owner || S.user.id };
         const out = await api('saveJob', { job });
         if (old) Object.assign(old, out.job); else S.jobs.push(out.job);
+        ensurePhotoLink(old || out.job).catch(() => {});
         saveCache(); delete S.activity[picked.id];
         const sendIt = f.confirm.checked;
         closeModal();
@@ -923,6 +935,357 @@
       } catch (e2) { btn.disabled = false; btn.textContent = 'Book inspection'; err.textContent = e2.message; }
     });
   }
+
+  /* ---------------- photos (uses the photo app's own backend, so Issac's app and the CRM share the same folders) ---------------- */
+  const PCFG = window.CRM_CONFIG || {};
+  const PHOTO_API = PCFG.PHOTOS_API_URL || '';
+  const LINK_BASE = PCFG.CUSTOMER_LINK_BASE || 'https://photos.atticsafe.com/v';
+  const PSTAGES = [['before', 'Before'], ['during', 'During'], ['after', 'After']];
+  const PSTAGE_NAME = { before: 'Before', during: 'During', after: 'After', '': 'Other' };
+  const customerUrl = (t) => LINK_BASE + '#' + t;
+  const thumbsCache = new Map();
+  const linking = new Map();
+
+  async function papi(action, data, timeout) {
+    if (!PHOTO_API) throw new Error('The photo app address is not set (config.js).');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout || 45000);
+    let res;
+    try {
+      res = await fetch(PHOTO_API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action, pin: S.pin }, data || {})), signal: ctrl.signal });
+    } catch (e) {
+      throw Object.assign(new Error(e.name === 'AbortError' ? 'Google Drive is slow right now. Try again.' : 'No connection. Check the signal and try again.'), { code: 'network' });
+    } finally { clearTimeout(timer); }
+    let out;
+    try { out = await res.json(); } catch (e) { throw new Error('The photo app did not answer properly. Try again.'); }
+    if (!out.ok) {
+      if (out.error === 'bad_pin') throw new Error('Your PIN is not set up in the photo app.');
+      if (out.error === 'not_allowed') throw new Error('Only owners can do that.');
+      throw new Error(out.message || out.error || 'Something went wrong.');
+    }
+    return out;
+  }
+
+  const PHOTO_STAGES = ['inspection', 'proposal', 'signed', 'scheduled', 'completed', 'paid'];
+  // Make (or find) the customer's photo folder and remember it on the job. The photo app finds an existing
+  // folder with the same name + address, so customers already in the photo app are linked, not duplicated.
+  function ensurePhotoLink(job, force) {
+    if (!job || job.photoJobId || !PHOTO_API) return Promise.resolve(job && job.photoJobId);
+    if (!force && PHOTO_STAGES.indexOf(job.stage) < 0) return Promise.resolve('');
+    if (linking.has(job.id)) return linking.get(job.id);
+    const c = custById(job.customerId);
+    if (!c) return Promise.resolve('');
+    const sibling = jobsOf(c.id).find((x) => x.photoJobId);
+    const p = (async () => {
+      const pid = sibling ? sibling.photoJobId : (await papi('createJob', { customer: c.name, address: c.address || '' }, 30000)).job.id;
+      const out = await api('saveJob', { job: { id: job.id, customerId: job.customerId, photoJobId: pid }, quiet: true });
+      Object.assign(job, out.job); saveCache();
+      return pid;
+    })().finally(() => linking.delete(job.id));
+    linking.set(job.id, p);
+    return p;
+  }
+
+  function defaultUploadStage(job) {
+    const saved = localStorage.getItem('crm.pstage.' + job.id);
+    if (saved) return saved;
+    if (job.stage === 'scheduled' || job.stage === 'signed') return 'during';
+    if (job.stage === 'completed' || job.stage === 'paid') return 'after';
+    return 'before';
+  }
+
+  function photoSectionHtml(job) {
+    return '<section class="card" id="photos-card"><div class="row"><h2>Photos &amp; videos</h2><span class="muted small" id="ph-sum"></span><span class="spacer"></span>' +
+      '<a class="btn" id="ph-drive" target="_blank" rel="noopener" hidden>Open in Drive</a></div>' +
+      '<div id="ph-body" style="margin-top:12px"><div class="muted small">Loading…</div></div></section>';
+  }
+
+  async function loadPhotos(c, job, opts) {
+    const body = $('#ph-body');
+    if (!body || !job) return;
+    if (!job.photoJobId) {
+      if (PHOTO_STAGES.indexOf(job.stage) < 0) {
+        body.innerHTML = '<div class="muted small">A photo folder is made by itself when an inspection is booked, and Issac sees this customer in his photo app.</div>' +
+          '<button type="button" class="btn" id="ph-setup" style="margin-top:10px">Set up photos now</button>';
+        $('#ph-setup').onclick = () => { body.innerHTML = '<div class="muted small">Setting up…</div>'; ensurePhotoLink(job, true).then(() => loadPhotos(c, job)).catch((e) => { body.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }); };
+        return;
+      }
+      body.innerHTML = '<div class="muted small">Setting up the photo folder…</div>';
+      try { await ensurePhotoLink(job); } catch (e) { body.innerHTML = '<div class="err">' + esc(e.message) + '</div><button type="button" class="btn" id="ph-retry">Try again</button>'; $('#ph-retry').onclick = () => loadPhotos(c, job); return; }
+    }
+    const pid = job.photoJobId;
+    let st = S.photos[pid];
+    if (st) drawPhotos(c, job);
+    if (!st || (opts && opts.fresh) || Date.now() - st.at > 60000) {
+      try {
+        const r = await papi('jobPhotos', { jobId: pid }, 60000);
+        S.photos[pid] = { list: r.job.photos || [], token: r.job.shareToken || '', url: r.job.url, at: Date.now(), filter: st ? st.filter : 'all' };
+        drawPhotos(c, job);
+      } catch (e) {
+        if (!st && $('#ph-body')) $('#ph-body').innerHTML = '<div class="err">' + esc(/deleted in Drive|not inside/i.test(e.message) ? 'This customer’s photo folder was deleted in Drive.' : e.message) + '</div>';
+      }
+    }
+  }
+
+  function drawPhotos(c, job) {
+    const body = $('#ph-body');
+    const st = S.photos[job.photoJobId];
+    if (!body || !st) return;
+    const list = st.list;
+    const n = (k) => list.filter((p) => (p.stage || '') === k).length;
+    const vids = list.filter((p) => p.isVideo).length;
+    $('#ph-sum').textContent = list.length ? (list.length - vids) + ' photo' + (list.length - vids === 1 ? '' : 's') + (vids ? ' · ' + vids + ' video' + (vids === 1 ? '' : 's') : '') : '';
+    const drive = $('#ph-drive'); if (drive && st.url) { drive.href = st.url; drive.hidden = false; }
+    const filt = st.filter || 'all';
+    const shown = list.filter((p) => filt === 'all' || (p.stage || '') === filt);
+    const ustage = defaultUploadStage(job);
+    const upHtml = '<div class="ph-up"><span class="small muted">New photos go to:</span><div class="seg" role="group" aria-label="Stage for new photos">' +
+      PSTAGES.map(([k, l]) => '<button type="button" data-ust="' + k + '" class="' + (ustage === k ? 'on' : '') + '" aria-pressed="' + (ustage === k) + '">' + l + '</button>').join('') + '</div>' +
+      '<label class="btn primary ph-add"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg> Take / add photos &amp; videos' +
+      '<input type="file" id="ph-input" accept="image/*,video/*" multiple hidden></label></div>' +
+      '<div id="ph-progress" class="ph-progress" hidden></div>';
+    const tabs = list.length ? '<div class="pills" style="margin:14px 0 10px">' + [['all', 'All', list.length]].concat(PSTAGES.map(([k, l]) => [k, l, n(k)])).concat(n('') ? [['', 'Other', n('')]] : []).map(([k, l, cnt]) =>
+      '<button type="button" class="pill' + (filt === k ? ' on' : '') + '" data-pf="' + k + '">' + l + ' ' + cnt + '</button>').join('') + '</div>' : '';
+    const grid = list.length ? '<div class="ph-grid">' + shown.slice(0, 200).map((p) =>
+      '<button type="button" class="ph-tile' + (p.isVideo ? ' video' : '') + '" data-pid="' + esc(p.id) + '" aria-label="' + esc((p.isVideo ? 'Video' : 'Photo') + ' ' + p.date + ' ' + p.time + ' ' + PSTAGE_NAME[p.stage || '']) + '">' +
+      '<img alt="" data-tid="' + esc(p.id) + '"' + (thumbsCache.get(p.id) ? ' src="' + thumbsCache.get(p.id) + '"' : '') + '>' + (p.isVideo ? '<span class="play">▶</span>' : '') +
+      (p.shown ? '<span class="eye">Customer sees</span>' : '') + '</button>').join('') + '</div>' +
+      (shown.length > 200 ? '<p class="muted small">Showing the newest 200. Open in Drive to see all.</p>' : '')
+      : '<div class="muted small" style="margin-top:12px">No photos yet. Issac’s uploads from the photo app show up here too.</div>';
+    const shownCount = list.filter((p) => p.shown).length;
+    const link = '<div class="ph-link">' + (st.token
+      ? '<div class="small"><b>Customer photo link</b> · ' + shownCount + ' of ' + list.length + ' visible. Open a photo and tick “Customer sees this”.</div>' +
+        '<div class="row" style="margin-top:6px"><input class="linkbox" readonly value="' + esc(customerUrl(st.token)) + '" aria-label="Customer photo link">' +
+        '<button type="button" class="btn" id="ph-copy">Copy</button><button type="button" class="btn" id="ph-mail">Email it</button><button type="button" class="btn link" id="ph-off">Turn off link</button></div>'
+      : '<div class="row"><span class="small muted">Share chosen photos with the customer on photos.atticsafe.com.</span><span class="spacer"></span><button type="button" class="btn" id="ph-share">Create customer link</button></div>') + '</div>';
+    body.innerHTML = upHtml + tabs + grid + link;
+    drawUploadProgress();
+    $$('[data-ust]', body).forEach((b) => { b.onclick = () => { localStorage.setItem('crm.pstage.' + job.id, b.dataset.ust); drawPhotos(c, job); }; });
+    $$('[data-pf]', body).forEach((b) => { b.onclick = () => { st.filter = b.dataset.pf; drawPhotos(c, job); }; });
+    $('#ph-input').addEventListener('change', (e) => { const files = Array.from(e.target.files || []); e.target.value = ''; if (files.length) queueUploads(c, job, files, defaultUploadStage(job)); });
+    $$('.ph-tile', body).forEach((t) => { t.onclick = () => openViewer(c, job, shown, shown.findIndex((p) => p.id === t.dataset.pid)); });
+    if ($('#ph-share')) $('#ph-share').onclick = async () => {
+      const b = $('#ph-share'); b.disabled = true; b.textContent = 'Creating…';
+      try { const r = await papi('share', { jobId: job.photoJobId }); st.token = r.token; drawPhotos(c, job); toast(shownCount ? 'Link created' : 'Link created — now open photos and tick “Customer sees this”'); }
+      catch (e) { b.disabled = false; b.textContent = 'Create customer link'; toast(e.message, { bad: true }); }
+    };
+    if ($('#ph-copy')) $('#ph-copy').onclick = async () => {
+      try { await navigator.clipboard.writeText(customerUrl(st.token)); toast('Link copied'); } catch (e) { $('.linkbox').select(); toast('Press and hold the link to copy it'); }
+    };
+    if ($('#ph-mail')) $('#ph-mail').onclick = () => openCompose(c, job, { template: 'photos', link: customerUrl(st.token) });
+    if ($('#ph-off')) $('#ph-off').onclick = async () => {
+      if (!confirm('Turn off the customer photo link? Anyone who has it will no longer see the photos. You can make a new link later.')) return;
+      try { await papi('unshare', { jobId: job.photoJobId }); st.token = ''; drawPhotos(c, job); toast('Link turned off'); } catch (e) { toast(e.message, { bad: true }); }
+    };
+    loadThumbs(shown.slice(0, 200).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
+  }
+
+  let thumbQueue = [], thumbBusy = 0;
+  function loadThumbs(ids) {
+    ids.forEach((id) => { if (thumbQueue.indexOf(id) < 0) thumbQueue.push(id); });
+    while (thumbBusy < 2 && thumbQueue.length) pumpThumbs();
+  }
+  async function pumpThumbs() {
+    const batch = thumbQueue.splice(0, 12);
+    if (!batch.length) return;
+    thumbBusy++;
+    try {
+      const r = await papi('thumbs', { ids: batch }, 60000);
+      Object.keys(r.thumbs || {}).forEach((id) => {
+        if (r.thumbs[id]) { thumbsCache.set(id, r.thumbs[id]); $$('img[data-tid="' + id + '"]').forEach((img) => { img.src = r.thumbs[id]; }); }
+      });
+    } catch (e) { /* tiles stay grey; next visit tries again */ }
+    thumbBusy--;
+    if (thumbQueue.length) pumpThumbs();
+  }
+
+  function openViewer(c, job, list, i) {
+    if (i < 0 || !list[i]) return;
+    const p = list[i];
+    const st = S.photos[job.photoJobId];
+    const html = '<div class="viewer"><div class="vimg">' +
+      (thumbsCache.get(p.id) ? '<img id="v-img" src="' + thumbsCache.get(p.id) + '" alt="">' : '<img id="v-img" alt="">') +
+      (p.isVideo ? '<a class="btn primary vplay" href="' + esc(p.url) + '" target="_blank" rel="noopener">▶ Play video in Drive</a>' : '<div class="vload" id="v-load">Loading full photo…</div>') +
+      (i > 0 ? '<button type="button" class="vnav prev" id="v-prev" aria-label="Previous">‹</button>' : '') +
+      (i < list.length - 1 ? '<button type="button" class="vnav next" id="v-next" aria-label="Next">›</button>' : '') + '</div>' +
+      '<div class="vinfo"><div class="small muted">' + esc([p.date, p.time, p.worker ? 'by ' + p.worker : '', (i + 1) + ' of ' + list.length].filter(Boolean).join(' · ')) + '</div>' +
+      (p.note ? '<div class="small" style="margin-top:4px">' + esc(p.note) + '</div>' : '') +
+      '<div class="row" style="margin-top:10px"><label class="check"><input type="checkbox" id="v-shown"' + (p.shown ? ' checked' : '') + '> Customer sees this' + (st && !st.token ? ' <span class="muted small">(make a customer link first)</span>' : '') + '</label>' +
+      '<span class="spacer"></span><label class="f" style="flex-direction:row;align-items:center;gap:8px">Stage<select id="v-stage" style="width:auto">' + [['before', 'Before'], ['during', 'During'], ['after', 'After'], ['', 'Other']].map(([k, l]) => '<option value="' + k + '"' + ((p.stage || '') === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>' +
+      '<a class="btn" href="' + esc(p.url) + '" target="_blank" rel="noopener">Open in Drive</a></div></div></div>';
+    const m = openModal((p.isVideo ? 'Video' : 'Photo') + ' · ' + PSTAGE_NAME[p.stage || ''], html);
+    m.querySelector('.modal').classList.add('wide');
+    if ($('#v-prev', m)) $('#v-prev', m).onclick = () => openViewer(c, job, list, i - 1);
+    if ($('#v-next', m)) $('#v-next', m).onclick = () => openViewer(c, job, list, i + 1);
+    m.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' && i > 0) openViewer(c, job, list, i - 1); if (e.key === 'ArrowRight' && i < list.length - 1) openViewer(c, job, list, i + 1); });
+    if (!p.isVideo) {
+      papi('image', { id: p.id }, 90000).then((r) => { const img = $('#v-img', m); if (img && document.body.contains(img)) { img.src = r.image; const l = $('#v-load', m); if (l) l.remove(); } })
+        .catch(() => { const l = $('#v-load', m); if (l) l.textContent = 'Could not load the full photo.'; });
+    }
+    const save = async (change) => {
+      const old = { shown: p.shown, stage: p.stage };
+      Object.assign(p, change);
+      try {
+        const r = await papi('setPhoto', Object.assign({ id: p.id }, change), 30000);
+        Object.assign(p, { shown: r.photo.shown, stage: r.photo.stage });
+        if (st) { const o = st.list.find((x) => x.id === p.id); if (o) Object.assign(o, { shown: p.shown, stage: p.stage }); }
+        toast('shown' in change ? (p.shown ? 'The customer can see this' : 'Hidden from the customer') : 'Moved to ' + PSTAGE_NAME[p.stage || '']);
+        drawPhotos(c, job);
+      } catch (e) { Object.assign(p, old); toast(e.message, { bad: true }); if ($('#v-shown', m)) $('#v-shown', m).checked = !!p.shown; }
+    };
+    $('#v-shown', m).onchange = (e) => save({ shown: e.target.checked });
+    $('#v-stage', m).onchange = (e) => save({ stage: e.target.value });
+  }
+
+  /* uploads: same sizes and Drive folders as the photo app (1600 px photo + screen copy + small preview) */
+  const upQ = [];
+  let upRunning = 0;
+  function upStats() {
+    const mine = upQ.filter((u) => !u.cleared);
+    return { total: mine.length, done: mine.filter((u) => u.status === 'done').length, failed: mine.filter((u) => u.status === 'error').length, active: mine.filter((u) => u.status === 'uploading' || u.status === 'pending') };
+  }
+  function drawUploadProgress() {
+    const el = $('#ph-progress');
+    if (!el) return;
+    const s = upStats();
+    if (!s.total) { el.hidden = true; return; }
+    el.hidden = false;
+    const vid = s.active.find((u) => u.kind === 'video' && u.status === 'uploading');
+    el.innerHTML = (s.active.length ? 'Uploading ' + (s.done + s.failed + 1) + ' of ' + s.total + (vid ? ' — video ' + Math.floor((vid.progress || 0) * 100) + '%' : '') + '… keep the CRM open'
+      : '✓ ' + s.done + ' uploaded' + (s.failed ? ' · ' + s.failed + ' failed' : '')) +
+      (s.failed && !s.active.length ? ' <button type="button" class="btn link" id="ph-retryup">Try the failed ones again</button>' : '') +
+      '<div class="bar"><i style="width:' + Math.round(100 * (s.done + s.failed + (vid ? vid.progress || 0 : 0)) / s.total) + '%"></i></div>';
+    const rb = $('#ph-retryup');
+    if (rb) rb.onclick = () => { upQ.forEach((u) => { if (u.status === 'error') { u.status = 'pending'; u.attempts = 0; } }); pumpUploads(); drawUploadProgress(); };
+  }
+  function queueUploads(c, job, files, stage) {
+    if (!upStats().active.length) upQ.forEach((u) => { u.cleared = true; });
+    files.forEach((f) => upQ.push({ id: 'crm' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4), file: f, c, job, stage, status: 'pending', kind: isVideoFile(f) ? 'video' : 'photo', attempts: 0 }));
+    drawUploadProgress();
+    pumpUploads();
+  }
+  function pumpUploads() {
+    while (upRunning < 2) {
+      const next = upQ.find((u) => u.status === 'pending' && (u.kind === 'photo' || !upQ.some((x) => x.kind === 'video' && x.status === 'uploading')));
+      if (!next) break;
+      next.status = 'uploading'; upRunning++;
+      uploadOne(next).then(() => { next.status = 'done'; }).catch((e) => { next.status = 'error'; next.error = e.message; })
+        .finally(() => {
+          upRunning--; drawUploadProgress();
+          if (!upStats().active.length) {
+            const s = upStats();
+            toast(s.failed ? s.failed + ' could not upload — tap “Try the failed ones again”' : s.done + ' uploaded to ' + next.c.name + '’s folder', s.failed ? { bad: true } : {});
+            const cur = $('#photos-card') && location.hash.indexOf('/c/' + next.c.id) >= 0;
+            if (cur) loadPhotos(next.c, next.job, { fresh: true });
+            else delete S.photos[next.job.photoJobId];
+          }
+          pumpUploads();
+        });
+    }
+    drawUploadProgress();
+  }
+  const isVideoFile = (f) => /^video\//.test(f.type) || /\.(mov|mp4|m4v|3gp|webm)$/i.test(f.name || '');
+  const videoMime = (f) => (f.type && /^video\//.test(f.type) ? f.type : (/\.mov$/i.test(f.name || '') ? 'video/quicktime' : 'video/mp4'));
+  function canvasToBlob(canvas, type, q) { return new Promise((ok, bad) => canvas.toBlob((b) => (b ? ok(b) : bad(new Error('Could not read the photo'))), type, q)); }
+  function drawScaled(src, w, h, max) {
+    const k = Math.min(1, max / Math.max(w, h));
+    const cv = document.createElement('canvas'); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+    const ctx = cv.getContext('2d'); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(src, 0, 0, cv.width, cv.height);
+    return cv;
+  }
+  async function makePreviews(cv) {
+    const mid = drawScaled(cv, cv.width, cv.height, 1080);
+    const view = await canvasToBlob(mid, 'image/jpeg', 0.74);
+    const small = drawScaled(mid, mid.width, mid.height, 360);
+    const thumb = await canvasToBlob(small, 'image/jpeg', 0.62);
+    mid.width = mid.height = 0; small.width = small.height = 0;
+    return { view, thumb };
+  }
+  function blobToBase64(blob) {
+    return new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => bad(r.error); r.readAsDataURL(blob); });
+  }
+  async function loadImage(file) {
+    const url = URL.createObjectURL(file);
+    try { const img = new Image(); img.src = url; await img.decode(); return { img, url }; } catch (e) { URL.revokeObjectURL(url); throw e; }
+  }
+  function videoPoster(file) {
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const v = document.createElement('video');
+      let done = false;
+      const finish = (val) => { if (done) return; done = true; clearTimeout(t); v.removeAttribute('src'); try { v.load(); } catch (e) { /* */ } URL.revokeObjectURL(url); resolve(val); };
+      const t = setTimeout(() => finish(null), 12000);
+      v.muted = true; v.playsInline = true; v.preload = 'auto';
+      v.onerror = () => finish(null);
+      v.onloadedmetadata = () => { try { v.currentTime = Math.min(0.6, (v.duration || 1) / 2); } catch (e) { finish(null); } };
+      v.onseeked = async () => { try { if (!v.videoWidth) return finish(null); const cv = drawScaled(v, v.videoWidth, v.videoHeight, 1600); const pv = await makePreviews(cv); cv.width = cv.height = 0; finish(pv); } catch (e) { finish(null); } };
+      v.src = url;
+    });
+  }
+  async function uploadOne(u) {
+    const f = u.file;
+    const pid = u.job.photoJobId || await ensurePhotoLink(u.job, true);
+    const takenAt = f.lastModified && f.lastModified < Date.now() + 60000 ? f.lastModified : Date.now();
+    if (u.kind === 'video') return uploadVideo(u, pid, takenAt);
+    let blob, thumb = '', view = '', mime = 'image/jpeg';
+    try {
+      const { img, url } = await loadImage(f);
+      const big = drawScaled(img, img.naturalWidth, img.naturalHeight, 1600);
+      URL.revokeObjectURL(url);
+      blob = await canvasToBlob(big, 'image/jpeg', 0.8);
+      const pv = await makePreviews(big);
+      big.width = big.height = 0;
+      thumb = await blobToBase64(pv.thumb); view = await blobToBase64(pv.view);
+    } catch (e) { // a format this phone can't open (e.g. HEIC): send the original
+      if (f.size > 12 * 1024 * 1024) throw new Error('Photo too large');
+      blob = f; mime = f.type || 'image/jpeg';
+    }
+    const data = await blobToBase64(blob);
+    let lastErr;
+    for (let a = 0; a < 3; a++) {
+      try { await papi('upload', { jobId: pid, clientId: u.id, takenAt, mime, note: '', stage: u.stage, retry: a > 0, data, thumb, view }, 120000); return; }
+      catch (e) { lastErr = e; if (e.code !== 'network') break; await new Promise((r) => setTimeout(r, 3000 * (a + 1))); }
+    }
+    throw lastErr;
+  }
+  const CHUNK = 8 * 1024 * 1024;
+  function putChunk(url, blob, start, end, total, onProgress) {
+    return new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open('PUT', url, true);
+      x.timeout = 10 * 60 * 1000;
+      x.setRequestHeader('Content-Range', blob ? 'bytes ' + start + '-' + (end - 1) + '/' + total : 'bytes */' + total);
+      if (blob && x.upload) x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(start + e.loaded); };
+      x.onload = () => { let range = null; try { if (/^range:/im.test(x.getAllResponseHeaders())) range = x.getResponseHeader('Range'); } catch (e) { /* */ } resolve({ status: x.status, range, text: x.responseText }); };
+      x.onerror = () => reject(Object.assign(new Error('No connection'), { code: 'network' }));
+      x.ontimeout = () => reject(Object.assign(new Error('Timed out'), { code: 'network' }));
+      x.send(blob || null);
+    });
+  }
+  async function uploadVideo(u, pid, takenAt) {
+    const f = u.file;
+    if (f.size > 4 * 1073741824) throw new Error('Video too large (max 4 GB)');
+    const pv = await videoPoster(f);
+    const r = await papi('startVideo', { jobId: pid, clientId: u.id, takenAt, mime: videoMime(f), size: f.size, name: f.name, note: '', stage: u.stage, retry: false, origin: location.origin }, 60000);
+    let fileId = r.done ? r.fileId : null, offset = 0, unsure = false, fails = 0;
+    while (!fileId) {
+      if (unsure) {
+        const s = await putChunk(r.uploadUrl, null, 0, 0, f.size);
+        if (s.status === 200 || s.status === 201) { fileId = JSON.parse(s.text).id; break; }
+        if (s.status === 308) { const m = /bytes=0-(\d+)/.exec(s.range || ''); offset = m ? Number(m[1]) + 1 : 0; }
+        unsure = false;
+      }
+      const end = Math.min(offset + CHUNK, f.size);
+      let res;
+      try { res = await putChunk(r.uploadUrl, f.slice(offset, end), offset, end, f.size, (sent) => { u.progress = sent / f.size; drawUploadProgress(); }); }
+      catch (e) { if (++fails > 5) throw e; unsure = true; await new Promise((ok) => setTimeout(ok, 3000)); continue; }
+      if (res.status === 200 || res.status === 201) { fileId = JSON.parse(res.text).id; break; }
+      if (res.status === 308) { const m = /bytes=0-(\d+)/.exec(res.range || ''); offset = m ? Number(m[1]) + 1 : end; u.progress = offset / f.size; drawUploadProgress(); continue; }
+      throw new Error('Drive did not accept the video (' + res.status + ')');
+    }
+    await papi('finishVideo', { fileId, thumb: pv ? await blobToBase64(pv.thumb) : '', view: pv ? await blobToBase64(pv.view) : '' }, 90000);
+  }
+  window.addEventListener('beforeunload', (e) => { if (upStats().active.length) { e.preventDefault(); e.returnValue = ''; } });
 
   /* ---------------- router ---------------- */
   function render() {
