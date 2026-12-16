@@ -355,3 +355,8 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .drive { white-space: nowrap; }
 .tl-dot.info { background: #4a7fa7; } .tl-dot.text { background: var(--green-text); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* proposal preview: price box above Approve & Sign */
+.pv-price { border: 2px solid var(--navy); border-radius: 10px; padding: 12px 16px; margin-bottom: 12px; color: var(--navy); }
+.pv-price .row { margin: 2px 0; }
+.pv-total { font-size: 22px; }

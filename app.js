@@ -1757,7 +1757,11 @@
     bindShell();
     const f = $('#pform');
     const foot = () => {
+      const pr = Number(String(f.price.value).replace(/[$,\s]/g, '')) || 0, dp = Number(String(f.deposit.value).replace(/[$,\s]/g, '')) || 0;
       $('#pfoot').innerHTML = '<span class="pv-tag">Added automatically</span>' +
+        (pr > 0 ? '<div class="pv-price"><div class="row"><b>Total Project Price</b><span class="spacer"></span><b class="pv-total">' + esc(money(pr)) + '</b></div>' +
+          (dp > 0 ? '<div class="row small muted"><span>Deposit</span><span class="spacer"></span><span>' + esc(money(dp)) + '</span></div><div class="row small muted"><span>Balance due upon completion</span><span class="spacer"></span><span>' + esc(money(pr - dp)) + '</span></div>' : '') + '</div>'
+          : '<div class="pv-price muted small">Add the price on the left and it shows here, above the Approve &amp; Sign button.</div>') +
         (f.sign.checked ? '<div class="pv-sign"><b>Ready to move forward?</b><div class="small muted">Tap below to review your service agreement, initial each page and sign on your phone.</div><span class="pv-btn">APPROVE &amp; SIGN</span></div>' : '') +
         '<h3 class="pv-h">Why Choose Attic Safe?</h3><p>' + esc(st.whyText) + '</p><p><a href="' + esc(st.reviewsUrl) + '" target="_blank" rel="noopener">Read our customer reviews and see why homeowners trust us</a><br><a href="' + esc(st.processUrl) + '" target="_blank" rel="noopener">See our work process and how we approach attic restoration projects</a></p>' +
         (f.fin.checked ? '<h3 class="pv-h">Financing Available</h3><p>' + esc(st.financingText) + '<br><a href="' + esc(st.financingUrl) + '" target="_blank" rel="noopener">Complete our financing application</a></p>' : '') +
@@ -1769,7 +1773,7 @@
       const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked };
       try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
     };
-    let dt; f.addEventListener('input', () => { f.dataset.dirty = '1'; clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
+    let dt; f.addEventListener('input', (e) => { f.dataset.dirty = '1'; if (e.target === f.price || e.target === f.deposit) foot(); clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
     f.addEventListener('change', (e) => { if (e.target.name === 'sign' || e.target.name === 'fin') foot(); saveDraft(); });
     api('proposals', {}).then((r) => {
       const sel = $('#pstart'); if (!sel) return;
