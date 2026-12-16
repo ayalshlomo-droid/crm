@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.4.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -22,7 +22,7 @@
     user: null, users: [], customers: [], jobs: [],
     loadedAt: 0, activity: {},
     who: localStorage.getItem('crm.who') || 'all',
-    showLost: false, q: '', emails: {}, photos: {},
+    showLost: false, q: '', emails: {}, photos: {}, proposals: {}, settings: null,
     calMode: localStorage.getItem('crm.calMode') || 'month', calDate: '', calDay: '', calShow: 'both',
   };
   const app = document.getElementById('app');
@@ -116,20 +116,21 @@
   }
 
   function saveCache() {
-    try { localStorage.setItem('crm.cache', JSON.stringify({ user: S.user, users: S.users, customers: S.customers, jobs: S.jobs, at: S.loadedAt })); } catch (e) { /* full */ }
+    try { localStorage.setItem('crm.cache', JSON.stringify({ user: S.user, users: S.users, customers: S.customers, jobs: S.jobs, settings: S.settings, at: S.loadedAt })); } catch (e) { /* full */ }
   }
   function loadCache() {
     try {
       const c = JSON.parse(localStorage.getItem('crm.cache') || 'null');
-      if (c && c.user) Object.assign(S, { user: c.user, users: c.users, customers: c.customers, jobs: c.jobs, loadedAt: 0 });
+      if (c && c.user) Object.assign(S, { user: c.user, users: c.users, customers: c.customers, jobs: c.jobs, settings: c.settings || null, loadedAt: 0 });
       return !!(c && c.user);
     } catch (e) { return false; }
   }
   async function refresh(quiet) {
     const out = await api('bootstrap');
-    S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.loadedAt = Date.now();
+    S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.settings = out.settings || S.settings; S.loadedAt = Date.now();
     saveCache();
     if (!quiet || !isEditing()) render();
+    syncSigned().then(() => { if (!isEditing() && /^#?\/?(board)?$/.test(location.hash.replace(/^#\/?/, '')) ) render(); });
   }
   function isEditing() { // don't re-draw under someone's fingers
     const a = document.activeElement;
@@ -163,7 +164,11 @@
     const f = $('#top-search');
     if (f) f.addEventListener('submit', (e) => { e.preventDefault(); S.q = f.q.value.trim(); location.hash = '#/customers'; render(); });
     const me = $('#me');
-    if (me) me.onclick = () => { if (confirm('Sign out of the CRM on this device?')) logout(); };
+    if (me) me.onclick = () => {
+      const m = openModal('Signed in as ' + S.user.name, '<p class="muted small" style="margin:0 0 14px">Customers see your name as <b>' + esc(S.user.display) + '</b>. CRM version ' + APP_VERSION + '.</p>' +
+        '<div class="row"><a class="btn" href="#/settings">Settings</a><span class="spacer"></span><button type="button" class="btn danger" id="signout">Sign out</button></div>');
+      $('#signout', m).onclick = () => { if (confirm('Sign out of the CRM on this device?')) { closeModal(); logout(); } };
+    };
   }
 
   /* ---------------- login ---------------- */
@@ -196,7 +201,7 @@
     switch (j.stage) {
       case 'lead': { const c = custById(j.customerId); return (c && c.source ? c.source + ' · ' : '') + ago(j.stageAt || j.createdAt); }
       case 'inspection': return j.inspectionAt ? fmtDateTime(j.inspectionAt) : 'No inspection time yet';
-      case 'proposal': return [money(j.price), 'sent ' + ago(j.stageAt)].filter(Boolean).join(' · ');
+      case 'proposal': { const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId]; return [money(j.price), 'sent ' + ago(j.stageAt), ag && ag.opens ? 'opened ' + ag.opens + '×' : ''].filter(Boolean).join(' · '); }
       case 'signed': return j.jobDate ? 'Job ' + fmtDate(j.jobDate) : 'Signed ' + ago(j.stageAt) + ' · pick a date';
       case 'scheduled': return j.jobDate ? fmtDate(j.jobDate) : 'No date yet';
       case 'completed': return [money(j.price), j.endDate ? 'done ' + fmtDate(j.endDate) : ''].filter(Boolean).join(' · ') || 'Done';
@@ -297,14 +302,16 @@
     if (!j || j.stage === stage) return;
     const before = { stage: j.stage, stageAt: j.stageAt };
     j.stage = stage; j.stageAt = new Date().toISOString();
-    render();
+    // A change that arrives in the background (a customer signed) never redraws the screen under someone's fingers.
+    const quietDraw = () => { if (!(opts && opts.quiet && (isEditing() || $('.modal-wrap')))) render(); };
+    quietDraw();
     try {
       const out = await api('saveJob', { job: { id: j.id, customerId: j.customerId, stage } });
       Object.assign(j, out.job); saveCache();
       delete S.activity[j.customerId];
       ensurePhotoLink(j).catch(() => {});
       if (!(opts && opts.quiet)) toast((custById(j.customerId) || {}).name + ' → ' + STAGE_NAME[stage], { undo: () => setStage(jobId, before.stage, { quiet: true }) });
-      render();
+      quietDraw();
     } catch (err) {
       Object.assign(j, before); render();
       toast(err.message, { bad: true });
@@ -487,10 +494,10 @@
             jobForm(cur)
             : '<p class="muted">No jobs yet. Tap + New job.</p>') +
         '</section>' +
+        (cur ? docsSectionHtml() : '') +
         (cur ? photoSectionHtml(cur) : '') +
         '<section class="card"><div class="row"><h2>Emails</h2><span class="muted small">with this customer, from atticsafe@gmail.com</span><span class="spacer"></span><button type="button" class="btn" id="cemail2">Write email</button></div>' +
           '<div id="emails" style="margin-top:12px"><div class="muted small">Loading…</div></div></section>' +
-        '<section class="coming"><b style="color:var(--navy)">Coming next:</b> the proposal, the service agreement and the completion report will show up right here.</section>' +
       '</div>' +
       '<aside class="side card"><h2>Timeline</h2><p class="muted small" style="margin:2px 0 12px">Notes and changes, newest first.</p>' +
         '<form id="nform"><label class="f"><span>Add a note</span><textarea name="text" rows="3" style="min-height:70px" placeholder="Called — wants to start after the holidays…"></textarea></label>' +
@@ -565,6 +572,7 @@
     loadTimeline(c.id);
     loadEmails(c);
     if (cur) loadPhotos(c, cur);
+    if (cur) loadDocs(c, cur);
     $('#cemail').onclick = () => openCompose(c, cur);
     $('#cemail2').onclick = () => openCompose(c, cur);
     const jc = $('#jconfirm');
@@ -1287,6 +1295,532 @@
   }
   window.addEventListener('beforeunload', (e) => { if (upStats().active.length) { e.preventDefault(); e.returnValue = ''; } });
 
+  /* ---------------- documents: service agreement + completion report (signed on sign.atticsafe.com) ---------------- */
+  const SIGN_API = PCFG.SIGN_API_URL || '';
+  const SIGN_BASE = PCFG.SIGN_LINK_BASE || 'https://sign.atticsafe.com/';
+  const signLinkOf = (id) => SIGN_BASE + '#' + id;
+  S.signRecs = S.signRecs || {};
+  S.signAt = 0;
+
+  async function sapi(action, data, timeout) {
+    if (!SIGN_API) throw new Error('The signing app address is not set (config.js).');
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout || 60000);
+    let res;
+    try {
+      res = await fetch(SIGN_API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ action, pin: S.pin }, data || {})), signal: ctrl.signal });
+    } catch (e) {
+      throw Object.assign(new Error(e.name === 'AbortError' ? 'The signing app is slow right now. Try again.' : 'No connection. Check the signal and try again.'), { code: 'network' });
+    } finally { clearTimeout(timer); }
+    let out;
+    try { out = await res.json(); } catch (e) { throw new Error('The signing app did not answer properly. Try again.'); }
+    if (!out.ok) {
+      if (out.error === 'bad_pin') throw new Error('Your PIN is not set up in the signing app.');
+      throw new Error(out.message || out.error || 'Something went wrong.');
+    }
+    return out;
+  }
+
+  // Watch the signing app: when a customer signs, the job moves forward by itself.
+  let syncing = null;
+  function syncSigned(force) {
+    if (!SIGN_API || !S.user) return Promise.resolve();
+    if (syncing) return syncing;
+    if (!force && Date.now() - S.signAt < 45000) return Promise.resolve();
+    syncing = (async () => {
+      const r = await sapi('list', {}, 45000);
+      S.signAt = Date.now();
+      const map = {};
+      r.agreements.forEach((a) => { map[a.id] = a; });
+      S.signRecs = map;
+      for (const j of S.jobs) {
+        const ag = j.agreementId && map[j.agreementId];
+        if (ag && ag.status === 'signed' && ['lead', 'inspection', 'proposal'].indexOf(j.stage) >= 0) {
+          await setStage(j.id, 'signed', { quiet: true });
+          await api('addNote', { customerId: j.customerId, jobId: j.id, type: 'signed', text: 'Customer signed the service agreement' + (ag.signedName ? ' as “' + ag.signedName + '”' : '') + ' on ' + new Date(ag.signedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) }).catch(() => {});
+          delete S.activity[j.customerId];
+          toast((custById(j.customerId) || {}).name + ' signed the agreement ✓');
+        }
+        const rp = j.reportId && map[j.reportId];
+        if (rp && rp.status === 'signed' && ['lead', 'inspection', 'proposal', 'signed', 'scheduled'].indexOf(j.stage) >= 0) {
+          await setStage(j.id, 'completed', { quiet: true });
+          await api('addNote', { customerId: j.customerId, jobId: j.id, type: 'signed', text: 'Customer signed the completion report' + (rp.signedName ? ' as “' + rp.signedName + '”' : '') }).catch(() => {});
+          delete S.activity[j.customerId];
+          toast((custById(j.customerId) || {}).name + ' signed the completion report ✓');
+        }
+      }
+    })().catch(() => {}).finally(() => { syncing = null; });
+    return syncing;
+  }
+
+  /* PDF making (pdf-lib, the same library the signing app uses) */
+  let pdfLibP = null;
+  function pdfLib() {
+    if (window.PDFLib) return Promise.resolve(window.PDFLib);
+    if (!pdfLibP) pdfLibP = new Promise((ok, bad) => {
+      const s = document.createElement('script'); s.src = 'lib/pdf-lib.min.js';
+      s.onload = () => ok(window.PDFLib); s.onerror = () => { pdfLibP = null; bad(new Error('Could not load the PDF maker. Check the signal.')); };
+      document.head.appendChild(s);
+    });
+    return pdfLibP;
+  }
+  // PDF fonts can't print emojis or unusual characters (that's what turned into "Ø=Ü" before), so they're cleaned out.
+  const pdfText = (s) => String(s == null ? '' : s).replace(/\r/g, '').replace(/[‐-―]/g, '-').replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"')
+    .replace(/…/g, '...').replace(/[   ]/g, ' ').replace(/•/g, '-').normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\n\x20-\x7e\xa0-\xff]/g, '');
+
+  async function pdfWriter(footerLine) {
+    const L = await pdfLib();
+    const pdf = await L.PDFDocument.create();
+    const F = { reg: await pdf.embedFont(L.StandardFonts.Helvetica), bold: await pdf.embedFont(L.StandardFonts.HelveticaBold), ital: await pdf.embedFont(L.StandardFonts.HelveticaOblique) };
+    let logo = null;
+    try { logo = await pdf.embedPng(await fetch('brand/logo.png').then((r) => r.arrayBuffer())); } catch (e) { /* no logo */ }
+    const W = 612, H = 792, M = 54, BOTTOM = 84;
+    const navy = L.rgb(0, 0.243, 0.376), green = L.rgb(0.47, 0.74, 0.38), ink = L.rgb(0.08, 0.13, 0.17), gray = L.rgb(0.4, 0.43, 0.46);
+    const w = { L, pdf, F, W, H, M, navy, green, ink, gray, pages: [], page: null, y: 0 };
+    w.newPage = () => { w.page = pdf.addPage([W, H]); w.pages.push(w.page); w.y = H - M; return w.page; };
+    w.ensure = (h) => { if (w.y - h < BOTTOM) w.newPage(); };
+    w.lines = (text, font, size, maxW) => {
+      const out = [];
+      pdfText(text).split('\n').forEach((para) => {
+        const words = para.split(/(\s+)/); let cur = '';
+        words.forEach((wd) => {
+          const t = cur + wd;
+          if (font.widthOfTextAtSize(t, size) > maxW && cur.trim()) { out.push(cur.trim()); cur = wd.trim(); } else cur = t;
+          while (font.widthOfTextAtSize(cur, size) > maxW) { let n = cur.length; while (n > 1 && font.widthOfTextAtSize(cur.slice(0, n), size) > maxW) n--; out.push(cur.slice(0, n)); cur = cur.slice(n); }
+        });
+        out.push(cur.trim());
+      });
+      return out;
+    };
+    w.text = (text, o) => {
+      o = o || {};
+      const font = o.font || F.reg, size = o.size || 10, lh = o.lh || size * 1.35, x = o.x == null ? M : o.x, maxW = o.maxW || (W - M - x);
+      w.lines(text, font, size, maxW).forEach((ln) => { w.ensure(lh); w.y -= lh; if (ln) w.page.drawText(ln, { x, y: w.y + size * 0.25, size, font, color: o.color || ink }); });
+      if (o.after) w.y -= o.after;
+    };
+    w.heading = (t, size) => { w.ensure((size || 11) * 2.4); w.y -= 6; w.text(t, { font: F.bold, size: size || 11, color: navy, after: 2 }); };
+    w.rule = () => { w.ensure(10); w.y -= 6; w.page.drawRectangle({ x: M, y: w.y, width: W - 2 * M, height: 2.2, color: green }); w.y -= 6; };
+    w.header = (title) => {
+      w.newPage();
+      if (logo) { const h = 40, lw = logo.width * h / logo.height; w.page.drawImage(logo, { x: M, y: w.y - h, width: lw, height: h }); }
+      w.page.drawText(pdfText(title), { x: W - M - F.bold.widthOfTextAtSize(pdfText(title), 15), y: w.y - 26, size: 15, font: F.bold, color: navy });
+      w.y -= 52; w.rule();
+    };
+    w.rows = (pairs, x, colW) => { // "Label: value" rows
+      pairs.forEach(([k, v]) => {
+        const lab = pdfText(k) + ': ';
+        const lw = F.bold.widthOfTextAtSize(lab, 10);
+        const lines = w.lines(v || '-', F.reg, 10, colW - lw);
+        lines.forEach((ln, i) => { w.ensure(13.5); w.y -= 13.5; if (i === 0) w.page.drawText(lab, { x, y: w.y + 2.5, size: 10, font: F.bold, color: navy }); w.page.drawText(ln, { x: x + lw, y: w.y + 2.5, size: 10, font: F.reg, color: ink }); });
+      });
+    };
+    w.finePrint = (text) => {
+      String(text || '').replace(/\r/g, '').split(/\n\s*\n/).forEach((p) => {
+        const t = p.trim(); if (!t) return;
+        const nl = t.indexOf('\n');
+        if (nl > 0 && nl < 90) { w.ensure(30); w.y -= 4; w.text(t.slice(0, nl), { font: F.bold, size: 9.5, color: navy }); w.text(t.slice(nl + 1), { size: 9, lh: 12, after: 3 }); }
+        else { w.y -= 4; w.text(t, { size: 9, lh: 12, after: 3 }); }
+      });
+    };
+    // Signature block. Returns the customer's spots for the signing app (PDF units, from the bottom-left).
+    w.signatures = (signer) => {
+      w.ensure(170);
+      w.heading('SIGNATURES');
+      const top = w.y - 10, x0 = M, lx = M + 112, x1 = 340;
+      const pi = w.pages.length - 1, pg = w.page;
+      const line = (x, y, len) => pg.drawLine({ start: { x, y }, end: { x: x + len, y }, thickness: 0.6, color: gray });
+      pg.drawText('Customer Signature', { x: x0, y: top - 26, size: 10, font: F.bold, color: navy });
+      line(lx, top - 30, 190);
+      pg.drawText('Customer Name', { x: x0, y: top - 62, size: 10, font: F.bold, color: navy });
+      line(lx, top - 66, 190);
+      pg.drawText('Date', { x: x0, y: top - 92, size: 10, font: F.bold, color: navy });
+      line(lx, top - 96, 120);
+      pg.drawText('Contractor', { x: x1, y: top - 26, size: 10, font: F.bold, color: navy });
+      pg.drawText(pdfText(signer.display + ', Attic Safe'), { x: x1 + 70, y: top - 26, size: 13, font: F.ital, color: ink });
+      line(x1 + 68, top - 30, 150);
+      pg.drawText('Date', { x: x1, y: top - 62, size: 10, font: F.bold, color: navy });
+      pg.drawText(new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }), { x: x1 + 70, y: top - 62, size: 11, font: F.reg, color: ink });
+      line(x1 + 68, top - 66, 150);
+      w.y = top - 110;
+      return {
+        sig: { page: pi, x: lx + 2, y: top - 29, w: 186, h: 36 },
+        name: { page: pi, x: lx + 2, y: top - 63, w: 186, h: 12, size: 11 },
+        date: { page: pi, x: lx + 2, y: top - 93, w: 116, h: 12, size: 11 },
+      };
+    };
+    w.finish = async (customerFields) => {
+      const n = w.pages.length;
+      w.pages.forEach((pg, i) => {
+        pg.drawText(pdfText(footerLine || ''), { x: M, y: 30, size: 7.5, font: F.reg, color: gray });
+        pg.drawText('Page ' + (i + 1) + ' of ' + n, { x: M, y: 42, size: 7.5, font: F.reg, color: gray });
+      });
+      const initials = w.pages.map((pg, i) => ({ page: i, x: W - 34 - 84, y: 22, w: 84, h: 30 }));
+      pdf.setTitle('Attic Safe'); pdf.setProducer('AtticSafe CRM'); pdf.setCreator('AtticSafe CRM');
+      return { bytes: await pdf.save(), pages: n, fields: { customer: customerFields, initials } };
+    };
+    return w;
+  }
+
+  const fmtD = (s) => { const d = parseLocal(s); return d ? d.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: 'numeric' }) : 'To be scheduled'; };
+  const balanceOf = (j) => (j.price !== '' && j.price != null ? (Number(j.price) || 0) - (Number(j.deposit) || 0) : '');
+
+  async function buildAgreement(c, j) {
+    const st = S.settings || {};
+    const w = await pdfWriter(st.footerLine);
+    w.header('SERVICE AGREEMENT');
+    const colW = (w.W - 2 * w.M - 20) / 2, yStart = w.y;
+    w.rows([['Owner', c.name], ['Property Address', c.address], ['Phone', c.phone], ['Email', c.email]], w.M, colW);
+    const yLeft = w.y; w.y = yStart;
+    w.rows([['Contract / Job #', j.jobNo], ['Expected Start Date', fmtD(j.jobDate)], ['Expected Completion Date', fmtD(j.endDate || j.jobDate)], ['Contractor', st.companyLine]], w.M + colW + 20, colW);
+    w.y = Math.min(yLeft, w.y) - 6;
+    w.heading('SCOPE OF WORK');
+    w.text(j.scope || '-', { size: 10, lh: 13.5, after: 4 });
+    w.ensure(56); w.y -= 8;
+    const boxes = [['Total Contract Price', money(j.price) || '-'], ['Deposit', money(j.deposit) || '$0'], ['Balance Due Upon Completion', money(balanceOf(j)) || '-']];
+    const bw = (w.W - 2 * w.M - 16) / 3;
+    boxes.forEach(([k, v], i) => {
+      const x = w.M + i * (bw + 8);
+      w.page.drawRectangle({ x, y: w.y - 40, width: bw, height: 40, borderColor: w.L.rgb(0.8, 0.84, 0.87), borderWidth: 0.8 });
+      w.page.drawText(k, { x: x + 8, y: w.y - 15, size: 8.5, font: w.F.reg, color: w.gray });
+      w.page.drawText(pdfText(v), { x: x + 8, y: w.y - 32, size: 13, font: w.F.bold, color: w.ink });
+    });
+    w.y -= 52;
+    w.finePrint(st.agreementFinePrint);
+    const fields = w.signatures(S.user);
+    return w.finish(fields);
+  }
+
+  async function buildReport(c, j, workText, photos) {
+    const st = S.settings || {};
+    const w = await pdfWriter(st.footerLine);
+    w.header('COMPLETION REPORT');
+    w.text('FINAL WORK COMPLETION & CUSTOMER ACCEPTANCE', { font: w.F.bold, size: 12, color: w.navy, after: 6 });
+    w.rows([['Contract / Job #', j.jobNo], ['Customer Name(s)', c.name], ['Property Address', c.address], ['Project Manager', S.user.display + ', Attic Safe'], ['Project Manager Phone', PHONE],
+      ['Project Start Date', fmtD(j.jobDate)], ['Project Completion Date', fmtD(j.endDate || j.jobDate)]], w.M, w.W - 2 * w.M);
+    w.heading('WORK PERFORMED');
+    w.text(workText || '-', { size: 10, lh: 13.5, after: 4 });
+    if (photos.length) {
+      w.heading('BEFORE & AFTER PHOTOS');
+      const cw = (w.W - 2 * w.M - 12) / 2, ch = cw * 0.72;
+      for (let i = 0; i < photos.length; i += 2) {
+        w.ensure(ch + 22); w.y -= 4;
+        for (let k = 0; k < 2 && i + k < photos.length; k++) {
+          const p = photos[i + k], x = w.M + k * (cw + 12);
+          try {
+            const bytes = Uint8Array.from(atob(p.data.split(',')[1]), (ch2) => ch2.charCodeAt(0));
+            const img = /^data:image\/png/.test(p.data) ? await w.pdf.embedPng(bytes) : await w.pdf.embedJpg(bytes);
+            const r = Math.min(cw / img.width, ch / img.height), iw = img.width * r, ih = img.height * r;
+            w.page.drawImage(img, { x: x + (cw - iw) / 2, y: w.y - ch + (ch - ih) / 2, width: iw, height: ih });
+          } catch (e) { w.page.drawText('(photo could not be added)', { x: x + 8, y: w.y - ch / 2, size: 9, font: w.F.ital, color: w.gray }); }
+          w.page.drawText(PSTAGE_NAME[p.stage || ''] + (p.date ? ' - ' + p.date : ''), { x, y: w.y - ch - 12, size: 8.5, font: w.F.bold, color: w.navy });
+        }
+        w.y -= ch + 18;
+      }
+    }
+    w.heading('FINAL PAYMENT SUMMARY');
+    w.rows([['Total Project Cost', money(j.price) || '-'], ['Deposit Previously Paid', money(j.deposit) || '$0'], ['Balance Paid Today', money(balanceOf(j)) || '-']], w.M, w.W - 2 * w.M);
+    w.y -= 6;
+    w.finePrint(st.reportFinePrint);
+    const fields = w.signatures(S.user);
+    return w.finish(fields);
+  }
+
+  function bytesToB64(bytes) {
+    let s = ''; const CH = 0x8000;
+    for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+    return btoa(s);
+  }
+  function openPdf(bytes, name) {
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  // Makes the PDF, gives it to the signing app, and remembers it on the job. kind: 'agreement' | 'report'
+  async function createSignDoc(c, j, kind, built) {
+    const title = kind === 'report' ? 'Completion Report' : 'Service Agreement';
+    const old = kind === 'report' ? j.reportId : j.agreementId;
+    if (old && S.signRecs[old] && S.signRecs[old].status === 'sent') { try { await sapi('turnOff', { id: old }); } catch (e) { /* already off */ } }
+    const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
+    const ag = r.agreement;
+    S.signRecs[ag.id] = ag;
+    const upd = { id: j.id, customerId: c.id };
+    upd[kind === 'report' ? 'reportId' : 'agreementId'] = ag.id;
+    const out = await api('saveJob', { job: upd, quiet: true });
+    Object.assign(j, out.job); saveCache();
+    return ag;
+  }
+
+  function docStatus(id) {
+    const r = id && S.signRecs[id];
+    if (!id) return { state: 'none', text: 'Not sent yet' };
+    if (!r) return { state: S.signAt ? 'missing' : 'loading', text: S.signAt ? 'Not found in the signing app (deleted there?)' : 'Checking…' };
+    const d = (t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    if (r.status === 'signed') return { state: 'signed', text: '✓ Signed by ' + (r.signedName || r.customer) + ' · ' + d(r.signedAt), rec: r };
+    if (r.status === 'off') return { state: 'off', text: 'Link turned off', rec: r };
+    return { state: 'sent', text: 'Sent ' + d(r.createdAt) + (r.emailedAt ? ' · emailed' : '') + ' · ' + (r.opens ? 'opened ' + r.opens + '× (last ' + ago(new Date(r.lastOpenedAt || r.openedAt).toISOString()) + ')' : 'not opened yet'), rec: r };
+  }
+
+  function docsSectionHtml() {
+    return '<section class="card" id="docs-card"><div class="row"><h2>Proposal &amp; documents</h2><span class="spacer"></span><button type="button" class="btn link" id="docs-refresh">Refresh</button></div><div id="docs-body" style="margin-top:10px"><div class="muted small">Loading…</div></div></section>';
+  }
+
+  async function loadDocs(c, j, force) {
+    drawDocs(c, j);
+    const props = api('proposals', { customerId: c.id }).then((r) => { S.proposals[c.id] = r.proposals; }).catch(() => {});
+    await Promise.all([props, syncSigned(force)]);
+    if (location.hash.indexOf('/c/' + c.id) >= 0) drawDocs(c, j);
+  }
+
+  function drawDocs(c, j) {
+    const box = $('#docs-body'); if (!box || !j) return;
+    const props = (S.proposals[c.id] || []).filter((p) => p.jobId === j.id);
+    const last = props[0];
+    const ag = docStatus(j.agreementId), rp = docStatus(j.reportId);
+    const row = (title, status, btns) => '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + title + '</div><div class="doc-s' + (status.state === 'signed' ? ' ok' : '') + '">' + esc(status.text) + '</div></div><div class="doc-b">' + btns + '</div></div>';
+    const signBtns = (st, kind) => {
+      if (st.state === 'signed') return '<a class="btn" href="' + esc(st.rec.signedUrl) + '" target="_blank" rel="noopener">View signed PDF</a>';
+      if (st.state === 'sent') return '<button type="button" class="btn" data-doc="open" data-kind="' + kind + '">Sign on this phone</button><button type="button" class="btn" data-doc="copy" data-kind="' + kind + '">Copy link</button>' +
+        (c.email ? '<button type="button" class="btn" data-doc="email" data-kind="' + kind + '">Email link</button>' : '') + '<button type="button" class="btn link" data-doc="new" data-kind="' + kind + '">Make a new one</button>';
+      if (st.state === 'loading') return '';
+      return '<button type="button" class="btn" data-doc="preview" data-kind="' + kind + '">Preview PDF</button><button type="button" class="btn primary" data-doc="new" data-kind="' + kind + '">' + (kind === 'report' ? 'Prepare & send' : 'Send to sign') + '</button>';
+    };
+    box.innerHTML =
+      row('Proposal', { text: last ? 'Sent ' + new Date(last.sentAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' by ' + userName(last.by) + (last.price ? ' · ' + money(last.price) : '') + (props.length > 1 ? ' · ' + props.length + ' sent' : '') : 'Not sent yet' },
+        (last ? '<button type="button" class="btn" data-doc="viewprop">View</button>' : '') + '<a class="btn' + (last ? '' : ' primary') + '" href="#/c/' + esc(c.id) + '/j/' + esc(j.id) + '/proposal">' + (last ? 'Write a new one' : 'Write proposal') + '</a>') +
+      row('Service agreement', ag, signBtns(ag, 'agreement')) +
+      row('Completion report', rp, signBtns(rp, 'report'));
+    $$('[data-doc]', box).forEach((b) => { b.onclick = () => docAction(c, j, b.dataset.doc, b.dataset.kind, b); });
+    const rf = $('#docs-refresh'); if (rf) rf.onclick = () => loadDocs(c, j, true);
+  }
+
+  async function docAction(c, j, what, kind, btn) {
+    const id = kind === 'report' ? j.reportId : j.agreementId;
+    if (what === 'viewprop') {
+      const p = (S.proposals[c.id] || []).find((x) => x.jobId === j.id);
+      if (p) openModal(p.title, '<p class="muted small" style="margin:0 0 10px">Sent ' + esc(new Date(p.sentAt).toLocaleString('en-US')) + ' by ' + esc(userName(p.by)) + ' to ' + esc(p.to) + (p.price ? ' · ' + esc(money(p.price)) : '') + '</p><div class="propview">' + esc(p.body) + '</div>');
+      return;
+    }
+    if (what === 'copy') { const l = signLinkOf(id); try { await navigator.clipboard.writeText(l); toast('Link copied'); } catch (e) { prompt('Copy this link:', l); } return; }
+    if (what === 'open') { window.open(signLinkOf(id), '_blank', 'noopener'); return; }
+    if (what === 'email') {
+      if (!confirm('Email the signing link to ' + c.email + ' again?')) return;
+      try { await sapi('emailLink', { id }); toast('Signing link emailed to ' + c.email); syncSigned(true).then(() => drawDocs(c, j)); } catch (e) { toast(e.message, { bad: true }); }
+      return;
+    }
+    if (kind === 'report') return openReport(c, j, what === 'preview');
+    // agreement
+    if (!j.price) { toast('Add the price on the job first (and save it).', { bad: true }); return; }
+    if (!String(j.scope || '').trim()) { toast('Add the scope of work on the job first (and save it).', { bad: true }); return; }
+    const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the agreement has the right details.', { bad: true }); return; }
+    const label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
+    try {
+      const built = await buildAgreement(c, j);
+      if (what === 'preview') { openPdf(built.bytes, 'Service Agreement - ' + c.name + '.pdf'); return; }
+      if (id && S.signRecs[id] && S.signRecs[id].status === 'sent' && !confirm('Make a new agreement? The old signing link will stop working.')) return;
+      btn.textContent = 'Sending…';
+      const ag = await createSignDoc(c, j, 'agreement', built);
+      await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + ')' : '') }).catch(() => {});
+      if (c.email) { await sapi('emailLink', { id: ag.id }); toast('Agreement emailed to ' + c.email); }
+      else toast('Agreement ready — no email saved, so copy the link or tap “Sign on this phone”.');
+      delete S.activity[c.id];
+      await syncSigned(true); drawDocs(c, j); loadTimeline(c.id);
+    } catch (e) { toast(e.message, { bad: true }); }
+    finally { btn.disabled = false; btn.textContent = label; }
+  }
+
+  async function openReport(c, j, previewOnly) {
+    const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the report has the right details.', { bad: true }); return; }
+    const st = j.photoJobId && S.photos[j.photoJobId];
+    const pics = st ? st.list.filter((p) => !p.isVideo && (p.stage === 'before' || p.stage === 'after')) : [];
+    const pre = pics.filter((p) => p.stage === 'before').slice(0, 2).concat(pics.filter((p) => p.stage === 'after').slice(0, 2)).map((p) => p.id);
+    const html = '<form id="rform">' +
+      '<label class="f">Work performed<textarea name="work" rows="6">' + esc(j.scope || '') + '</textarea></label>' +
+      '<div class="f" style="margin-top:12px"><span>Photos in the report <span class="muted">(up to 4)</span></span>' +
+      (pics.length ? '<div class="ph-grid" style="margin-top:6px">' + pics.slice(0, 24).map((p) => '<label class="ph-tile pick"><img alt="" data-tid="' + esc(p.id) + '"' + (thumbsCache.get(p.id) ? ' src="' + thumbsCache.get(p.id) + '"' : '') + '><input type="checkbox" name="pic" value="' + esc(p.id) + '"' + (pre.indexOf(p.id) >= 0 ? ' checked' : '') + ' aria-label="' + esc(PSTAGE_NAME[p.stage] + ' photo ' + p.date) + '"><span class="eye">' + esc(PSTAGE_NAME[p.stage]) + '</span></label>').join('') + '</div>'
+        : '<div class="muted small">No Before/After photos for this customer yet' + (j.photoJobId ? '' : ' (photos load on the job card)') + '.</div>') + '</div>' +
+      '<div class="grid g3" style="margin-top:12px"><div class="f"><span>Total</span><div class="balance">' + esc(money(j.price) || '—') + '</div></div><div class="f"><span>Deposit paid</span><div class="balance">' + esc(money(j.deposit) || '$0') + '</div></div><div class="f"><span>Balance paid today</span><div class="balance">' + esc(money(balanceOf(j)) || '—') + '</div></div></div>' +
+      '<p class="muted small">Prices come from the job. Change them on the job card if needed.</p>' +
+      '<p class="err" id="rerr"></p>' +
+      '<div class="row"><button type="button" class="btn" id="rprev">Preview PDF</button><span class="spacer"></span>' +
+      '<button type="button" class="btn" id="rnow">Sign now on this phone</button>' + (c.email ? '<button type="button" class="btn primary" id="rmail">Email to ' + esc(c.email) + '</button>' : '') + '</div></form>';
+    const m = openModal('Completion report · ' + c.name, html, { sticky: true });
+    m.querySelector('.modal').classList.add('wide');
+    loadThumbs(pics.slice(0, 24).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
+    const f = $('#rform', m);
+    f.addEventListener('change', (e) => { if (e.target.name === 'pic' && $$('input[name=pic]:checked', f).length > 4) { e.target.checked = false; toast('Up to 4 photos'); } });
+    const build = async () => {
+      const order = { before: 0, during: 1, after: 2 };
+      const ids = $$('input[name=pic]:checked', f).map((x) => x.value)
+        .sort((a, b2) => (order[(pics.find((p) => p.id === a) || {}).stage] || 0) - (order[(pics.find((p) => p.id === b2) || {}).stage] || 0));
+      const photos = [];
+      for (const id of ids) { const p = pics.find((x) => x.id === id); const r = await papi('image', { id }, 90000); photos.push(Object.assign({ data: r.image }, p)); }
+      return buildReport(c, j, f.work.value, photos);
+    };
+    const run = async (btn, mode) => {
+      $('#rerr', m).textContent = '';
+      const label = btn.textContent; $$('button', f).forEach((b) => { b.disabled = true; }); btn.textContent = 'Making the PDF…';
+      try {
+        const built = await build();
+        if (mode === 'preview') { openPdf(built.bytes, 'Completion Report - ' + c.name + '.pdf'); return; }
+        btn.textContent = 'Sending…';
+        const ag = await createSignDoc(c, j, 'report', built);
+        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') }).catch(() => {});
+        if (mode === 'email') { await sapi('emailLink', { id: ag.id }); toast('Completion report emailed to ' + c.email); }
+        closeModal();
+        if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
+        delete S.activity[c.id];
+        await syncSigned(true); drawDocs(c, j); loadTimeline(c.id);
+      } catch (e) { $('#rerr', m).textContent = e.message; }
+      finally { if (document.body.contains(btn)) { $$('button', f).forEach((b) => { b.disabled = false; }); btn.textContent = label; } }
+    };
+    $('#rprev', m).onclick = (e) => run(e.currentTarget, 'preview');
+    $('#rnow', m).onclick = (e) => run(e.currentTarget, 'now');
+    if ($('#rmail', m)) $('#rmail', m).onclick = (e) => run(e.currentTarget, 'email');
+    if (previewOnly) run($('#rprev', m), 'preview');
+  }
+
+  /* ---------------- proposal screen ---------------- */
+  function propHeadingHtml(p) { return '<h3 class="pv-h">' + esc(p.trim()) + '</h3>'; }
+  const isHeadingPara = (t) => { t = String(t).trim(); return t.indexOf('\n') < 0 && t.length > 0 && t.length <= 70 && !/[.:,;!?]$/.test(t) && !/^https?:/.test(t); };
+  function proposalBodyHtml(body) {
+    return String(body || '').replace(/\r/g, '').split(/\n\s*\n/).filter((p) => p.trim()).map((p) => isHeadingPara(p) ? propHeadingHtml(p) : '<p>' + esc(p.trim()).replace(/\n/g, '<br>') + '</p>').join('');
+  }
+
+  function renderProposal(cid, jid) {
+    const c = custById(cid), j = S.jobs.find((x) => x.id === jid);
+    if (!c || !j) return renderMissing();
+    const st = S.settings || {};
+    const draftKey = 'crm.draft.' + j.id;
+    let draft = {};
+    try { draft = JSON.parse(localStorage.getItem(draftKey) || '{}'); } catch (e) { draft = {}; }
+    const emails = knownEmails(c);
+    const first = firstName(c);
+    const html =
+      '<a class="back" href="#/c/' + esc(c.id) + '/j/' + esc(j.id) + '">← ' + esc(c.name) + '</a>' +
+      '<h1 style="margin:10px 0 4px">New proposal</h1><p class="muted small" style="margin:0 0 16px">You write the middle. The top and the bottom are added for you, signed <b>' + esc(S.user.display) + '</b>.</p>' +
+      '<form id="pform" class="two" style="margin-top:0" novalidate>' +
+      '<aside class="side card" style="display:flex;flex-direction:column;gap:12px">' +
+        '<div class="f"><span>To</span><div class="tolist">' + (emails.length ? emails.map((e, i) => '<label class="check"><input type="checkbox" name="to" value="' + esc(e.email) + '"' + (i === 0 ? ' checked' : '') + '><span style="min-width:0;overflow-wrap:anywhere">' + esc(e.label) + '<br><span class="muted small">' + esc(e.email) + '</span></span></label>').join('') : '<span class="muted small">No email saved for this customer.</span>') +
+          '<input name="extra" type="email" placeholder="Another email address" autocomplete="off" aria-label="Another email address"></div></div>' +
+        '<label class="f">Subject<input name="subject" value="' + esc(draft.subject || 'Your Attic Restoration Proposal – Attic Safe') + '" autocomplete="off"></label>' +
+        '<div class="grid g2"><label class="f">Price<input name="price" inputmode="decimal" value="' + esc(draft.price != null ? draft.price : (j.price ? money(j.price) : '')) + '" placeholder="$0" autocomplete="off"></label>' +
+          '<label class="f">Deposit<input name="deposit" inputmode="decimal" value="' + esc(draft.deposit != null ? draft.deposit : (j.deposit ? money(j.deposit) : '')) + '" placeholder="$0" autocomplete="off"></label></div>' +
+        '<label class="f">Scope for the agreement<textarea name="scope" rows="5" placeholder="Short list of the work — goes into the service agreement">' + esc(draft.scope != null ? draft.scope : j.scope) + '</textarea></label>' +
+        '<label class="check"><input type="checkbox" name="sign"' + (draft.sign === false ? '' : ' checked') + '><span>Add the <b>Approve &amp; Sign</b> button (makes the service agreement)</span></label>' +
+        '<label class="check"><input type="checkbox" name="fin"' + (draft.fin === false ? '' : ' checked') + '><span>Include the financing link</span></label>' +
+        '<div class="row"><button type="button" class="btn" id="pagree">Preview agreement</button><span class="spacer"></span><button class="btn primary" id="psend">Send proposal</button></div>' +
+        '<p class="err" id="perr"></p><p class="muted small" id="pdraft"></p>' +
+      '</aside>' +
+      '<section class="main"><div class="card" style="padding:0;overflow:hidden"><div class="pv-bar">PREVIEW — what ' + esc(first) + ' receives</div><div class="pv">' +
+        '<div class="pv-auto"><span class="pv-tag">Added automatically</span><img src="brand/logo.png" alt="" width="130">' +
+          '<textarea name="title" class="pv-title" rows="1" aria-label="Proposal title">' + esc(draft.title || 'Attic Insulation Removal & Restoration Proposal') + '</textarea>' +
+          '<div>Prepared for: <b>' + esc(c.name) + '</b>' + (c.address ? '<br>Project Address: ' + esc(c.address) : '') + '<br>Prepared by: Attic Safe<br>Date: ' + esc(new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })) + '</div></div>' +
+        '<div class="row" style="margin:14px 0 4px"><b class="small" style="color:var(--green-text)">YOUR PART — write it your way</b><span class="spacer"></span><select id="pstart" aria-label="Start from an earlier proposal"><option value="">Start from an earlier proposal…</option></select></div>' +
+        '<textarea name="body" class="pv-body" rows="18" placeholder="Hi ' + esc(first) + ',\n\nThank you for giving us the opportunity to inspect your attic…">' + esc(draft.body || ('Hi ' + first + ',\n\n')) + '</textarea>' +
+        '<div class="muted small" style="margin-top:4px">Tip: a short line on its own (like “Inspection Findings”) becomes a heading. Leave an empty line between paragraphs.</div>' +
+        '<div class="pv-auto" id="pfoot"></div>' +
+      '</div></div></section></form>';
+    app.innerHTML = shell('customers', html);
+    bindShell();
+    const f = $('#pform');
+    const foot = () => {
+      $('#pfoot').innerHTML = '<span class="pv-tag">Added automatically</span>' +
+        (f.sign.checked ? '<div class="pv-sign"><b>Ready to move forward?</b><div class="small muted">Tap below to review your service agreement, initial each page and sign on your phone.</div><span class="pv-btn">APPROVE &amp; SIGN</span></div>' : '') +
+        '<h3 class="pv-h">Why Choose Attic Safe?</h3><p>' + esc(st.whyText) + '</p><p><a href="' + esc(st.reviewsUrl) + '" target="_blank" rel="noopener">Read our customer reviews and see why homeowners trust us</a><br><a href="' + esc(st.processUrl) + '" target="_blank" rel="noopener">See our work process and how we approach attic restoration projects</a></p>' +
+        (f.fin.checked ? '<h3 class="pv-h">Financing Available</h3><p>' + esc(st.financingText) + '<br><a href="' + esc(st.financingUrl) + '" target="_blank" rel="noopener">Complete our financing application</a></p>' : '') +
+        (st.closingText ? '<p>' + esc(String(st.closingText).replace(/\{first\}/g, first)) + '</p>' : '') +
+        '<p>Best regards,<br><b>' + esc(S.user.display) + '</b><br>Attic Safe — Austin’s Trusted Attic &amp; Home Efficiency Experts<br>' + PHONE + ' · atticsafe.com</p>';
+    };
+    foot();
+    const saveDraft = () => {
+      const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked };
+      try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
+    };
+    let dt; f.addEventListener('input', () => { f.dataset.dirty = '1'; clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
+    f.addEventListener('change', (e) => { if (e.target.name === 'sign' || e.target.name === 'fin') foot(); saveDraft(); });
+    api('proposals', {}).then((r) => {
+      const sel = $('#pstart'); if (!sel) return;
+      r.proposals.forEach((p, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = (custById(p.customerId) || { name: '?' }).name + ' — ' + p.title + ' (' + new Date(p.sentAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ')'; sel.appendChild(o); });
+      sel.onchange = () => {
+        const p = r.proposals[Number(sel.value)]; sel.value = ''; if (!p) return;
+        if (f.body.value.trim().length > 20 && !confirm('Replace what you wrote with that proposal’s text?')) return;
+        const otherFirst = ((custById(p.customerId) || {}).name || '').split(' ')[0];
+        f.body.value = otherFirst ? p.body.split(otherFirst).join(first) : p.body;
+        f.title.value = p.title; f.dataset.dirty = '1'; saveDraft();
+        toast('Copied — check names, findings and price before sending');
+      };
+    }).catch(() => {});
+    const formJob = () => Object.assign({}, j, { price: String(f.price.value).replace(/[$,\s]/g, ''), deposit: String(f.deposit.value).replace(/[$,\s]/g, ''), scope: f.scope.value });
+    $('#pagree').onclick = async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Making the PDF…';
+      try { const built = await buildAgreement(c, formJob()); openPdf(built.bytes, 'Service Agreement - ' + c.name + '.pdf'); }
+      catch (err) { toast(err.message, { bad: true }); }
+      finally { b.disabled = false; b.textContent = 'Preview agreement'; }
+    };
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#perr'); err.textContent = '';
+      const to = $$('input[name=to]:checked', f).map((x) => x.value);
+      if (f.extra.value.trim()) to.push(f.extra.value.trim());
+      if (!to.length) { err.textContent = 'Pick or type the customer’s email.'; return; }
+      if (f.body.value.trim().length < 30) { err.textContent = 'Write the proposal first.'; f.body.focus(); return; }
+      if (f.sign.checked && !String(f.price.value).replace(/[$,\s]/g, '')) { err.textContent = 'Add the price — it goes into the agreement.'; f.price.focus(); return; }
+      if (f.sign.checked && !f.scope.value.trim()) { err.textContent = 'Add a short scope of work — it goes into the agreement.'; f.scope.focus(); return; }
+      if (!confirm('Send this proposal to ' + to.join(', ') + '?')) return;
+      const btn = $('#psend'); btn.disabled = true;
+      try {
+        btn.textContent = 'Saving the job…';
+        const js = await api('saveJob', { job: { id: j.id, customerId: c.id, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value }, quiet: true });
+        Object.assign(j, js.job);
+        let agreementId, signLink = '';
+        if (f.sign.checked) {
+          btn.textContent = 'Making the agreement…';
+          await syncSigned(true);
+          const ag = await createSignDoc(c, j, 'agreement', await buildAgreement(c, j));
+          agreementId = ag.id; signLink = signLinkOf(ag.id);
+        }
+        btn.textContent = 'Sending…';
+        const out = await api('sendProposal', { customerId: c.id, jobId: j.id, to, subject: f.subject.value, title: f.title.value, body: f.body.value, financing: f.fin.checked, signLink, agreementId });
+        Object.assign(j, out.job); saveCache();
+        (S.proposals[c.id] = S.proposals[c.id] || []).unshift(out.proposal);
+        delete S.activity[c.id];
+        localStorage.removeItem(draftKey); f.dataset.dirty = '';
+        toast('Proposal sent to ' + to.join(', '));
+        location.hash = '#/c/' + c.id + '/j/' + j.id;
+      } catch (e2) { err.textContent = e2.message; btn.disabled = false; btn.textContent = 'Send proposal'; }
+    });
+  }
+
+  /* ---------------- settings ---------------- */
+  function renderSettings() {
+    const st = S.settings || {};
+    const fld = (k, label, rows, hint) => '<label class="f" style="margin-top:12px">' + label + (hint ? ' <span class="hint">' + hint + '</span>' : '') +
+      (rows ? '<textarea name="' + k + '" rows="' + rows + '">' + esc(st[k]) + '</textarea>' : '<input name="' + k + '" value="' + esc(st[k]) + '" autocomplete="off">') + '</label>';
+    const html = '<h1 style="margin:0 0 4px">Settings</h1><p class="muted small" style="margin:0 0 16px">Shared by you and Oren.</p>' +
+      '<form id="sform" class="card" style="max-width:900px" novalidate>' +
+      '<h2>Service agreement</h2>' + fld('agreementFinePrint', 'Fine print', 18, 'Empty line between sections. A section’s first line is its title.') +
+      '<h2 style="margin-top:22px">Completion report</h2>' + fld('reportFinePrint', 'Acceptance text', 6) +
+      '<h2 style="margin-top:22px">On every proposal</h2>' + fld('whyText', 'Why choose Attic Safe', 3) + fld('reviewsUrl', 'Reviews link') + fld('processUrl', 'Our process link') +
+      fld('financingText', 'Financing text', 2) + fld('financingUrl', 'Financing application link') + fld('closingText', 'Closing line', 3, '{first} = the customer’s first name') +
+      '<h2 style="margin-top:22px">Company lines on documents</h2>' + fld('companyLine', 'Contractor (on the agreement)') + fld('footerLine', 'Footer on every page') +
+      '<p class="err" id="serr"></p><div class="row" style="margin-top:12px"><button class="btn primary" id="ssave" disabled>Save settings</button><span class="muted small">Version ' + APP_VERSION + '</span></div></form>';
+    app.innerHTML = shell('settings', html);
+    bindShell();
+    const f = $('#sform');
+    f.addEventListener('input', () => { f.dataset.dirty = '1'; $('#ssave').disabled = false; });
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const changes = {};
+      Object.keys(st).forEach((k) => { if (f[k] && f[k].value !== st[k]) changes[k] = f[k].value; });
+      const b = $('#ssave'); b.disabled = true; b.textContent = 'Saving…';
+      try { const out = await api('saveSettings', { settings: changes }); S.settings = out.settings; saveCache(); f.dataset.dirty = ''; toast('Settings saved'); b.textContent = 'Save settings'; }
+      catch (err) { $('#serr').textContent = err.message; b.disabled = false; b.textContent = 'Save settings'; }
+    });
+  }
+
   /* ---------------- router ---------------- */
   function render() {
     if (!S.pin || !S.user) return renderLogin();
@@ -1294,9 +1828,11 @@
     const p = h.split('/');
     if (p[0] === 'customers') return renderCustomers();
     if (p[0] === 'calendar') return renderCalendar();
+    if (p[0] === 'settings') return renderSettings();
     if (p[0] === 'new') return renderCustomerForm('');
     if (p[0] === 'c' && p[1]) {
       if (p[2] === 'edit') return renderCustomerForm(p[1]);
+      if (p[2] === 'j' && p[4] === 'proposal') return renderProposal(p[1], p[3]);
       return renderCustomer(p[1], p[2] === 'j' ? p[3] : '');
     }
     return renderBoard();
