@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.4';
+  const APP_VERSION = '1.5.5';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1994,8 +1994,11 @@
     const d = daysSince(j.stageAt || j.createdAt), out = [];
     const insDay = j.inspectionAt ? j.inspectionAt.slice(0, 10) : '';
     if (j.stage === 'lead' && d >= 2) out.push({ kind: 'call', text: 'Lead for ' + Math.floor(d) + ' days — call back' });
-    if (j.stage === 'inspection' && insDay && (insDay === today || insDay === inDays(1))) out.push({ kind: 'reminder', text: 'Inspection ' + (insDay === today ? 'today' : 'tomorrow') + ' at ' + timeOf(j.inspectionAt) + ' — send a reminder' });
-    if (j.stage === 'inspection' && insDay && insDay < today) out.push({ kind: 'proposal', text: 'Inspection done? Send the proposal' });
+    // An inspection whose time has passed (even earlier today) needs a proposal, not a reminder.
+    const insAt = j.inspectionAt ? parseLocal(j.inspectionAt) : null;
+    const insPassed = !!insDay && (insDay < today || (insDay === today && j.inspectionAt.length > 10 && insAt && insAt.getTime() < Date.now()));
+    if (j.stage === 'inspection' && insDay && !insPassed && (insDay === today || insDay === inDays(1))) out.push({ kind: 'reminder', text: 'Inspection ' + (insDay === today ? 'today' : 'tomorrow') + ' at ' + timeOf(j.inspectionAt) + ' — send a reminder' });
+    if (j.stage === 'inspection' && insPassed) out.push({ kind: 'proposal', text: 'Inspection done? Send the proposal' });
     if (j.stage === 'proposal') {
       const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId];
       if (ag && ag.status === 'sent' && ag.opens && d >= 2) out.push({ kind: 'followup', text: 'Opened the agreement ' + ag.opens + '× but hasn’t signed — follow up' });
