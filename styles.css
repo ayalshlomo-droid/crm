@@ -334,3 +334,24 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
   .pv-title { font-size: 17px; }
   .pv-body { min-height: 300px; font-size: 16px; }
 }
+
+/* calendar: names in the month view open the customer */
+.mday { cursor: pointer; }
+.mchip { display: block; text-decoration: none; }
+.mchip:hover, .mchip:focus-visible { text-decoration: underline; box-shadow: inset 0 0 0 1px var(--navy); }
+
+/* step 5: to-do list, texts, drive time */
+.todo { margin-bottom: 16px; border-left: 4px solid var(--green); }
+.todo .count { background: var(--green); color: var(--green-ink); border-radius: 999px; padding: 1px 9px; font-weight: 700; font-size: 13px; }
+.todo-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 10px 0; border-top: 1px solid #edf1f4; }
+.todo-row:first-of-type { border-top: 0; }
+.todo-n { font-weight: 700; color: var(--navy); text-decoration: none; }
+.todo-n:hover { text-decoration: underline; }
+.todo-t { font-size: 13px; color: #8a4b00; font-weight: 600; margin-top: 2px; }
+.todo .doc-b .btn { height: 36px; font-size: 13px; padding: 0 12px; }
+.texts { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.txt { align-self: flex-start; max-width: 85%; }
+.txt-b { background: #eef3f6; border-radius: 14px 14px 14px 4px; padding: 9px 13px; white-space: pre-wrap; font-size: 14px; }
+.drive { white-space: nowrap; }
+.tl-dot.info { background: #4a7fa7; } .tl-dot.text { background: var(--green-text); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

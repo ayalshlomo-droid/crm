@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.4.0';
+  const APP_VERSION = '1.5.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -210,15 +210,7 @@
       default: return '';
     }
   }
-  function followUp(j) {
-    const d = daysSince(j.stageAt || j.createdAt);
-    if (j.stage === 'lead' && d >= 2) return 'Lead for ' + Math.floor(d) + ' days — call back';
-    if (j.stage === 'proposal' && d >= 3) return 'No answer for ' + Math.floor(d) + ' days — follow up';
-    if (j.stage === 'inspection' && j.inspectionAt && j.inspectionAt.slice(0, 10) < todayStr()) return 'Inspection done? Send the proposal';
-    if (j.stage === 'scheduled' && j.jobDate && (j.endDate || j.jobDate) < todayStr()) return 'Job date passed — mark completed';
-    if (j.stage === 'completed' && d >= 3) return 'Not marked paid yet';
-    return '';
-  }
+  function followUp(j) { const t = todosFor(j); return t.length ? t[0].text : ''; }
   function sortKey(j) {
     if (j.stage === 'inspection') return j.inspectionAt || '9999';
     if (j.stage === 'scheduled' || j.stage === 'signed') return j.jobDate || '9999';
@@ -253,6 +245,7 @@
         '<div class="stat"><div class="small muted">Signed / scheduled</div><div class="n">' + stat.sched + '</div></div>' +
         '<div class="stat"><div class="small muted">Follow-ups</div><div class="n' + (stat.follow ? ' warn' : '') + '">' + stat.follow + '</div></div>' +
       '</div>' +
+      followupsHtml(jobs) +
       '<div class="board-wrap"><div class="board">' +
       cols.map((col) => {
         const list = jobs.filter((j) => j.stage === col.id).sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : 1));
@@ -279,6 +272,7 @@
     bindShell();
     $$('[data-who]').forEach((b) => { b.onclick = () => { S.who = b.dataset.who; localStorage.setItem('crm.who', S.who); renderBoard(); }; });
     $('#toggle-lost').onclick = () => { S.showLost = !S.showLost; renderBoard(); };
+    bindTodos(jobs);
 
     // Drag & drop (computer). On a phone, open the card and tap the stage instead.
     let dragId = null;
@@ -471,13 +465,15 @@
       '<a class="back" href="#/board">← Board</a>' +
       '<section class="card cust-head">' +
         '<div style="min-width:240px;flex:1 1 320px"><h1>' + esc(c.name) + '</h1>' +
-          '<div class="meta">' + (c.address ? esc(c.address) + ' · <a href="' + esc(mapUrl(c.address)) + '" target="_blank" rel="noopener">Map</a>' : '<span>No address yet</span>') + '</div>' +
+          '<div class="meta">' + (c.address ? esc(c.address) + ' · <a href="' + esc(mapUrl(c.address)) + '" target="_blank" rel="noopener">Map</a>' +
+            (c.driveMin ? ' · <span class="drive" title="From home, without traffic">🚗 ' + esc(driveLabel(c.driveMin)) + (c.driveMi ? ' · ' + esc(c.driveMi) + ' mi' : '') + '</span>' : ' · <button type="button" class="btn link" id="getdrive">Get drive time</button>')
+            : '<span>No address yet</span>') + '</div>' +
           '<div class="meta">' + [c.phone ? esc(c.phone.length > 20 ? c.phone : prettyPhone(c.phone)) : '', c.email ? esc(c.email) : '', c.source ? 'Came from: ' + esc(c.source) : '', c.owner ? 'Handled by: ' + esc(userName(c.owner)) : ''].filter(Boolean).join(' · ') + '</div>' +
           ((c.contacts || []).length ? '<div class="contacts">' + c.contacts.map((x) => '<span class="chip">' + esc([x.name, x.role ? '(' + x.role + ')' : '', x.phone ? prettyPhone(x.phone) : '', x.email].filter(Boolean).join(' ')) + '</span>').join('') + '</div>' : '') +
           (c.notes ? '<div class="meta" style="white-space:pre-wrap;color:var(--text);margin-top:10px">' + esc(c.notes) + '</div>' : '') +
         '</div>' +
         '<div class="row">' +
-          (phone ? '<a class="btn" href="' + esc(telUrl(phone)) + '">Call</a><a class="btn" href="sms:' + esc(String(phone).replace(/[^\d+]/g, '')) + '">Text</a>' : '') +
+          (phone ? '<a class="btn" href="' + esc(telUrl(phone)) + '">Call</a><button type="button" class="btn" id="ctext">Text</button>' : '') +
           '<button type="button" class="btn" id="cemail">Email</button>' +
           '<a class="btn navy" href="#/c/' + esc(c.id) + '/edit">Edit</a>' +
         '</div>' +
@@ -498,6 +494,7 @@
         (cur ? photoSectionHtml(cur) : '') +
         '<section class="card"><div class="row"><h2>Emails</h2><span class="muted small">with this customer, from atticsafe@gmail.com</span><span class="spacer"></span><button type="button" class="btn" id="cemail2">Write email</button></div>' +
           '<div id="emails" style="margin-top:12px"><div class="muted small">Loading…</div></div></section>' +
+        '<div id="texts-slot"></div>' +
       '</div>' +
       '<aside class="side card"><h2>Timeline</h2><p class="muted small" style="margin:2px 0 12px">Notes and changes, newest first.</p>' +
         '<form id="nform"><label class="f"><span>Add a note</span><textarea name="text" rows="3" style="min-height:70px" placeholder="Called — wants to start after the holidays…"></textarea></label>' +
@@ -573,6 +570,17 @@
     loadEmails(c);
     if (cur) loadPhotos(c, cur);
     if (cur) loadDocs(c, cur);
+    loadTexts(c);
+    const ct = $('#ctext'); if (ct) ct.onclick = () => openTexter(c, cur);
+    const gd = $('#getdrive');
+    if (gd) gd.onclick = async () => {
+      gd.disabled = true; gd.textContent = 'Checking Google Maps…';
+      try {
+        const out = await api('driveTime', { customerId: c.id });
+        Object.assign(c, out.customer); saveCache(); delete S.activity[c.id];
+        renderCustomer(c.id, cur ? cur.id : '');
+      } catch (err) { toast(err.message, { bad: true }); gd.disabled = false; gd.textContent = 'Get drive time'; }
+    };
     $('#cemail').onclick = () => openCompose(c, cur);
     $('#cemail2').onclick = () => openCompose(c, cur);
     const jc = $('#jconfirm');
@@ -681,7 +689,20 @@
           'Just reply to this email or call me at ' + PHONE + '.',
       }),
     },
+    review: {
+      name: 'Review request',
+      make: (c) => ({
+        subject: 'How did we do? – Attic Safe',
+        body: 'Hi ' + firstName(c) + ',\n\nThank you for choosing Attic Safe! It was a pleasure working on your attic.\n\n' +
+          'If you have a minute, a short Google review would mean a lot to our small family business:\n\n' + reviewLink() + '\n\nThank you!',
+      }),
+    },
   };
+  function reviewLink() { const st = S.settings || {}; return st.reviewRequestUrl || st.reviewsUrl || 'https://www.google.com/search?q=Attic+Safe+Reviews'; }
+  async function markReviewAsked(job) {
+    if (!job || job.reviewAt) return;
+    try { const out = await api('saveJob', { job: { id: job.id, customerId: job.customerId, reviewAt: true }, quiet: true }); Object.assign(job, out.job); saveCache(); } catch (e) { /* try again next time */ }
+  }
 
   function knownEmails(c) {
     const list = [];
@@ -732,6 +753,7 @@
         if (out.entry) { (S.activity[c.id] = S.activity[c.id] || []).unshift(out.entry); drawTimeline(c.id); }
         delete S.emails[c.id];
         setTimeout(() => loadEmails(c), 2500); // Gmail needs a moment to show the new message
+        if (f.tpl && f.tpl.value === 'review' && job) await markReviewAsked(job);
         if (opts.onSent) opts.onSent();
       } catch (e2) {
         btn.disabled = false; btn.textContent = 'Send email';
@@ -842,11 +864,12 @@
       grid = '<div class="cal-month"><div class="dow">' + ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((n) => '<span>' + n + '</span>').join('') + '</div><div class="mgrid">' +
         days.map((d) => {
           const s = ymd(d), list = by[s] || [];
-          return '<button type="button" class="mday' + (d.getMonth() !== month ? ' other' : '') + (s === today ? ' today' : '') + (s === sel ? ' sel' : '') + '" data-pick="' + s + '" aria-label="' + esc(d.toDateString() + ', ' + list.length + ' item' + (list.length === 1 ? '' : 's')) + '">' +
+          // The day is tappable (shows that day below); each name is its own link straight to the customer's page.
+          return '<div role="button" tabindex="0" class="mday' + (d.getMonth() !== month ? ' other' : '') + (s === today ? ' today' : '') + (s === sel ? ' sel' : '') + '" data-pick="' + s + '" aria-label="' + esc(d.toDateString() + ', ' + list.length + ' item' + (list.length === 1 ? '' : 's')) + '">' +
             '<span class="mnum">' + d.getDate() + '</span>' +
-            '<span class="mchips">' + list.slice(0, 3).map((e) => '<span class="mchip ' + e.kind + '">' + esc((e.kind === 'insp' ? e.time.replace(':00', '').replace(' ', '').toLowerCase() + ' ' : '') + e.cust.name.split(' ')[0]) + '</span>').join('') +
+            '<span class="mchips">' + list.slice(0, 3).map((e) => '<a class="mchip ' + e.kind + '" href="#/c/' + esc(e.cust.id) + '/j/' + esc(e.job.id) + '" title="' + esc(e.cust.name + ' — open customer') + '">' + esc((e.kind === 'insp' ? e.time.replace(':00', '').replace(' ', '').toLowerCase() + ' ' : '') + e.cust.name.split(' ')[0]) + '</a>').join('') +
             (list.length > 3 ? '<span class="more">+' + (list.length - 3) + ' more</span>' : '') + '</span>' +
-            '<span class="mdots">' + list.slice(0, 5).map((e) => '<i class="' + e.kind + '"></i>').join('') + '</span></button>';
+            '<span class="mdots">' + list.slice(0, 5).map((e) => '<i class="' + e.kind + '"></i>').join('') + '</span></div>';
         }).join('') + '</div></div>' +
         '<section class="card dayview"><div class="row"><h2>' + esc(longDate(sel)) + '</h2><span class="spacer"></span><button type="button" class="btn" data-book="' + sel + '">+ Book inspection this day</button></div>' +
         '<div class="evs" style="margin-top:10px">' + ((by[sel] || []).length ? by[sel].map((e) => evHtml(e, false)).join('') : '<div class="muted small">Nothing booked.</div>') + '</div></section>';
@@ -883,7 +906,10 @@
         renderCalendar();
       };
     });
-    $$('[data-pick]').forEach((b) => { b.onclick = () => { S.calDay = b.dataset.pick; renderCalendar(); }; });
+    $$('[data-pick]').forEach((b) => {
+      b.onclick = (e) => { if (e.target.closest('a')) return; S.calDay = b.dataset.pick; renderCalendar(); };
+      b.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === b) { e.preventDefault(); S.calDay = b.dataset.pick; renderCalendar(); } };
+    });
     $$('[data-book]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openBook(b.dataset.book); }; });
   }
 
@@ -1591,7 +1617,9 @@
       row('Proposal', { text: last ? 'Sent ' + new Date(last.sentAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' by ' + userName(last.by) + (last.price ? ' · ' + money(last.price) : '') + (props.length > 1 ? ' · ' + props.length + ' sent' : '') : 'Not sent yet' },
         (last ? '<button type="button" class="btn" data-doc="viewprop">View</button>' : '') + '<a class="btn' + (last ? '' : ' primary') + '" href="#/c/' + esc(c.id) + '/j/' + esc(j.id) + '/proposal">' + (last ? 'Write a new one' : 'Write proposal') + '</a>') +
       row('Service agreement', ag, signBtns(ag, 'agreement')) +
-      row('Completion report', rp, signBtns(rp, 'report'));
+      row('Completion report', rp, signBtns(rp, 'report')) +
+      (j.stage === 'completed' || j.stage === 'paid' ? row('Review request', { state: j.reviewAt ? 'signed' : 'none', text: j.reviewAt ? '✓ Asked ' + new Date(j.reviewAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Not asked yet' },
+        (smsNumber(c) ? '<button type="button" class="btn" data-doc="revtext">Text</button>' : '') + (knownEmails(c).length ? '<button type="button" class="btn" data-doc="revmail">Email</button>' : '')) : '');
     $$('[data-doc]', box).forEach((b) => { b.onclick = () => docAction(c, j, b.dataset.doc, b.dataset.kind, b); });
     const rf = $('#docs-refresh'); if (rf) rf.onclick = () => loadDocs(c, j, true);
   }
@@ -1603,6 +1631,8 @@
       if (p) openModal(p.title, '<p class="muted small" style="margin:0 0 10px">Sent ' + esc(new Date(p.sentAt).toLocaleString('en-US')) + ' by ' + esc(userName(p.by)) + ' to ' + esc(p.to) + (p.price ? ' · ' + esc(money(p.price)) : '') + '</p><div class="propview">' + esc(p.body) + '</div>');
       return;
     }
+    if (what === 'revtext') return openTexter(c, j, 'review');
+    if (what === 'revmail') return openCompose(c, j, { template: 'review', onSent: () => drawDocs(c, j) });
     if (what === 'copy') { const l = signLinkOf(id); try { await navigator.clipboard.writeText(l); toast('Link copied'); } catch (e) { prompt('Copy this link:', l); } return; }
     if (what === 'open') { window.open(signLinkOf(id), '_blank', 'noopener'); return; }
     if (what === 'email') {
@@ -1803,9 +1833,10 @@
       '<form id="sform" class="card" style="max-width:900px" novalidate>' +
       '<h2>Service agreement</h2>' + fld('agreementFinePrint', 'Fine print', 18, 'Empty line between sections. A section’s first line is its title.') +
       '<h2 style="margin-top:22px">Completion report</h2>' + fld('reportFinePrint', 'Acceptance text', 6) +
-      '<h2 style="margin-top:22px">On every proposal</h2>' + fld('whyText', 'Why choose Attic Safe', 3) + fld('reviewsUrl', 'Reviews link') + fld('processUrl', 'Our process link') +
+      '<h2 style="margin-top:22px">On every proposal</h2>' + fld('whyText', 'Why choose Attic Safe', 3) + fld('reviewsUrl', 'Reviews link') + fld('reviewRequestUrl', 'Review request link', 0, 'Sent when you ask a customer for a review') + fld('processUrl', 'Our process link') +
       fld('financingText', 'Financing text', 2) + fld('financingUrl', 'Financing application link') + fld('closingText', 'Closing line', 3, '{first} = the customer’s first name') +
       '<h2 style="margin-top:22px">Company lines on documents</h2>' + fld('companyLine', 'Contractor (on the agreement)') + fld('footerLine', 'Footer on every page') +
+      '<h2 style="margin-top:22px">Drive time</h2>' + fld('homeAddress', 'Start address', 0, 'Drive times to customers are measured from here') +
       '<p class="err" id="serr"></p><div class="row" style="margin-top:12px"><button class="btn primary" id="ssave" disabled>Save settings</button><span class="muted small">Version ' + APP_VERSION + '</span></div></form>';
     app.innerHTML = shell('settings', html);
     bindShell();
@@ -1818,6 +1849,132 @@
       const b = $('#ssave'); b.disabled = true; b.textContent = 'Saving…';
       try { const out = await api('saveSettings', { settings: changes }); S.settings = out.settings; saveCache(); f.dataset.dirty = ''; toast('Settings saved'); b.textContent = 'Save settings'; }
       catch (err) { $('#serr').textContent = err.message; b.disabled = false; b.textContent = 'Save settings'; }
+    });
+  }
+
+  /* ---------------- step 5: texts, follow-ups, review requests, drive time ---------------- */
+  const driveLabel = (min) => { min = Number(min) || 0; return min >= 60 ? Math.floor(min / 60) + ' h ' + (min % 60) + ' min' : min + ' min'; };
+  const myFirst = () => String((S.user && (S.user.display || S.user.name)) || '').split(' ')[0];
+  const smsNumber = (c) => { const p = firstPhone(c.phone) || c.phone || ''; const d = String(p).replace(/\D/g, ''); return d.length === 10 ? '+1' + d : d.length === 11 && d[0] === '1' ? '+' + d : d; };
+  const smsHref = (c, body) => 'sms:' + smsNumber(c) + '?body=' + encodeURIComponent(body);
+
+  const TEXTS = {
+    blank: { name: 'Blank', make: (c) => 'Hi ' + firstName(c) + ', ' },
+    reminder: { name: 'Inspection reminder', make: (c, j) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Just a reminder about your attic inspection ' +
+      (j && j.inspectionAt ? (j.inspectionAt.slice(0, 10) === todayStr() ? 'today' : longDate(j.inspectionAt)) + ' at ' + timeOf(j.inspectionAt) : 'soon') + '. Please make sure we can get to the attic opening. See you then!' },
+    onway: { name: 'On our way', make: (c) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. We are on our way and should be there in about ' + (c.driveMin ? driveLabel(c.driveMin) : '30 minutes') + '.' },
+    followup: { name: 'Proposal follow-up', make: (c) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Just checking in on the proposal I emailed you. Any questions I can answer?' },
+    sign: { name: 'Agreement signing link', make: (c, j) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is the link to review and sign your service agreement on your phone: ' + (j && j.agreementId ? signLinkOf(j.agreementId) : '[link]') },
+    review: { name: 'Review request', make: (c) => 'Hi ' + firstName(c) + ', thank you for choosing Attic Safe! If you have a minute, a quick Google review would mean a lot to us: ' + reviewLink() },
+  };
+
+  // Opens the phone's messaging app with the text filled in (Google Voice sends it if it is your texting app).
+  function openTexter(c, j, key) {
+    if (!smsNumber(c)) { toast('No phone number saved for ' + c.name, { bad: true }); return; }
+    key = key || (j && j.stage === 'inspection' && j.inspectionAt && j.inspectionAt.slice(0, 10) >= todayStr() ? 'reminder' : 'blank');
+    const html = '<form id="tform" novalidate>' +
+      '<p class="muted small" style="margin:0 0 10px">To <b>' + esc(prettyPhone(firstPhone(c.phone) || c.phone)) + '</b>. This opens your texting app with the message ready — you press send there.</p>' +
+      '<label class="f">Message<select name="tpl">' + Object.keys(TEXTS).filter((k) => k !== 'sign' || (j && j.agreementId)).map((k) => '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>' + esc(TEXTS[k].name) + '</option>').join('') + '</select></label>' +
+      '<label class="f" style="margin-top:12px"><span class="sr-only">Text</span><textarea name="body" rows="6" style="min-height:140px">' + esc(TEXTS[key].make(c, j)) + '</textarea></label>' +
+      '<div class="row" style="margin-top:12px"><a class="btn primary" id="tgo" href="#">Open in my texting app</a><button type="button" class="btn" data-close>Cancel</button></div></form>';
+    const m = openModal('Text ' + c.name, html);
+    const f = $('#tform', m), go = $('#tgo', m);
+    const upd = () => { go.href = smsHref(c, f.body.value); };
+    upd();
+    f.body.addEventListener('input', upd);
+    f.tpl.addEventListener('change', () => { f.body.value = TEXTS[f.tpl.value].make(c, j); upd(); });
+    go.addEventListener('click', () => {
+      const tpl = f.tpl.value, body = f.body.value;
+      setTimeout(closeModal, 300);
+      api('addNote', { customerId: c.id, jobId: j ? j.id : '', type: 'text', text: 'Text to ' + prettyPhone(firstPhone(c.phone) || c.phone) + ' (opened in the texting app):\n' + body })
+        .then((out) => { (S.activity[c.id] = S.activity[c.id] || []).unshift(out.entry); if ($('#tl')) drawTimeline(c.id); }).catch(() => {});
+      if (tpl === 'review' && j) markReviewAsked(j).then(() => { if ($('#docs-body')) drawDocs(c, j); });
+      const onBoard = !!$('#todo');
+      const after = () => setTimeout(() => { if (onBoard && $('#todo') && !$('.modal-wrap')) render(); }, 400);
+      if (j && ['followup', 'reminder'].indexOf(tpl) >= 0) snoozeJob(j, tpl === 'reminder' && j.inspectionAt ? dayAfter(j.inspectionAt.slice(0, 10)) : inDays(3), true).then(after);
+      else if (tpl === 'review') setTimeout(after, 1500);
+    });
+  }
+
+  S.texts = S.texts || {};
+  async function loadTexts(c) {
+    const slot = $('#texts-slot'); if (!slot) return;
+    if (!smsNumber(c)) { slot.innerHTML = ''; return; }
+    const draw = (list) => {
+      if (!$('#texts-slot')) return;
+      $('#texts-slot').innerHTML = list && list.length ? '<section class="card"><div class="row"><h2>Texts from ' + esc(firstName(c)) + '</h2><span class="muted small">from Google Voice</span><span class="spacer"></span><button type="button" class="btn" id="treply">Text back</button></div>' +
+        '<div class="texts">' + list.map((t) => '<div class="txt"><div class="txt-b">' + esc(t.text) + '</div><div class="muted small">' + esc(new Date(t.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) + '</div></div>').join('') + '</div></section>' : '';
+      const b = $('#treply'); if (b) b.onclick = () => openTexter(c, jobsOf(c.id).slice(-1)[0]);
+    };
+    if (S.texts[c.id]) draw(S.texts[c.id]);
+    try { const r = await api('texts', { customerId: c.id }); S.texts[c.id] = r.texts; draw(r.texts); } catch (e) { /* texts are optional */ }
+  }
+
+  /* follow-ups: what needs doing, worked out from the jobs (nothing is sent by itself) */
+  const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return ymd(d); };
+  const dayAfter = (s) => { const d = parseLocal(s); d.setDate(d.getDate() + 1); return ymd(d); };
+  function todosFor(j) {
+    if (j.stage === 'lost') return [];
+    const today = todayStr();
+    if (j.snoozeAt && j.snoozeAt > today) return [];
+    const d = daysSince(j.stageAt || j.createdAt), out = [];
+    const insDay = j.inspectionAt ? j.inspectionAt.slice(0, 10) : '';
+    if (j.stage === 'lead' && d >= 2) out.push({ kind: 'call', text: 'Lead for ' + Math.floor(d) + ' days — call back' });
+    if (j.stage === 'inspection' && insDay && (insDay === today || insDay === inDays(1))) out.push({ kind: 'reminder', text: 'Inspection ' + (insDay === today ? 'today' : 'tomorrow') + ' at ' + timeOf(j.inspectionAt) + ' — send a reminder' });
+    if (j.stage === 'inspection' && insDay && insDay < today) out.push({ kind: 'proposal', text: 'Inspection done? Send the proposal' });
+    if (j.stage === 'proposal') {
+      const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId];
+      if (ag && ag.status === 'sent' && ag.opens && d >= 2) out.push({ kind: 'followup', text: 'Opened the agreement ' + ag.opens + '× but hasn’t signed — follow up' });
+      else if (d >= 3) out.push({ kind: 'followup', text: 'No answer for ' + Math.floor(d) + ' days — follow up' });
+    }
+    if (j.stage === 'scheduled' && j.jobDate && (j.endDate || j.jobDate) < today) out.push({ kind: 'open', text: 'Job date passed — mark completed' });
+    if ((j.stage === 'completed' || j.stage === 'paid') && !j.reviewAt && d >= 2 && d < 60) out.push({ kind: 'review', text: 'Ask for a review' });
+    if (j.stage === 'completed' && d >= 3) out.push({ kind: 'open', text: 'Not marked paid yet' });
+    return out;
+  }
+  async function snoozeJob(j, until, quiet) {
+    try { const out = await api('saveJob', { job: { id: j.id, customerId: j.customerId, snoozeAt: until }, quiet: true }); Object.assign(j, out.job); saveCache(); if (!quiet) toast('Hidden until ' + fmtDate(until)); }
+    catch (e) { if (!quiet) toast(e.message, { bad: true }); }
+  }
+  function followupsHtml(jobs) {
+    const items = [];
+    jobs.forEach((j) => todosFor(j).forEach((t) => items.push(Object.assign({ j }, t))));
+    if (!items.length) return '';
+    const order = { reminder: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
+    items.sort((a, b) => order[a.kind] - order[b.kind]);
+    return '<section class="card todo" id="todo"><div class="row"><h2>To do</h2><span class="count">' + items.length + '</span><span class="muted small">Nothing is sent by itself — tap to text or email.</span></div>' +
+      items.slice(0, 12).map((t, i) => {
+        const c = custById(t.j.customerId) || { name: '?' };
+        const hasPhone = !!smsNumber(c), hasMail = knownEmails(c).length > 0;
+        let btns = '';
+        if (t.kind === 'reminder') btns = (hasPhone ? '<button type="button" class="btn" data-todo="text" data-tpl="reminder" data-i="' + i + '">Text reminder</button>' : '') + '<button type="button" class="btn" data-todo="done" data-i="' + i + '">Done</button>';
+        else if (t.kind === 'followup') btns = (hasPhone ? '<button type="button" class="btn" data-todo="text" data-tpl="followup" data-i="' + i + '">Text</button>' : '') + (hasMail ? '<button type="button" class="btn" data-todo="email" data-tpl="followup" data-i="' + i + '">Email</button>' : '') + '<button type="button" class="btn link" data-todo="later" data-i="' + i + '">In 3 days</button>';
+        else if (t.kind === 'review') btns = (hasPhone ? '<button type="button" class="btn" data-todo="text" data-tpl="review" data-i="' + i + '">Text</button>' : '') + (hasMail ? '<button type="button" class="btn" data-todo="email" data-tpl="review" data-i="' + i + '">Email</button>' : '') + '<button type="button" class="btn link" data-todo="noreview" data-i="' + i + '">Skip</button>';
+        else if (t.kind === 'call') btns = (hasPhone ? '<a class="btn" href="' + esc(telUrl(firstPhone(c.phone) || c.phone)) + '">Call</a>' : '') + '<button type="button" class="btn link" data-todo="later" data-i="' + i + '">In 3 days</button>';
+        else if (t.kind === 'proposal') btns = '<a class="btn" href="#/c/' + esc(c.id) + '/j/' + esc(t.j.id) + '/proposal">Write proposal</a>';
+        else btns = '<a class="btn" href="#/c/' + esc(c.id) + '/j/' + esc(t.j.id) + '">Open</a>';
+        return '<div class="todo-row"><div style="min-width:0;flex:1 1 220px"><a class="todo-n" href="#/c/' + esc(c.id) + '/j/' + esc(t.j.id) + '">' + esc(c.name) + '</a> <span class="muted small">' + esc(cityOf(c.address)) + '</span><div class="todo-t">' + esc(t.text) + '</div></div><div class="doc-b">' + btns + '</div></div>';
+      }).join('') + (items.length > 12 ? '<div class="muted small" style="margin-top:8px">+' + (items.length - 12) + ' more on the cards below</div>' : '') + '</section>';
+    // (handlers are bound in bindTodos)
+  }
+  function bindTodos(jobs) {
+    const items = [];
+    jobs.forEach((j) => todosFor(j).forEach((t) => items.push(Object.assign({ j }, t))));
+    const order = { reminder: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
+    items.sort((a, b) => order[a.kind] - order[b.kind]);
+    $$('[data-todo]').forEach((b) => {
+      b.onclick = async () => {
+        const t = items[Number(b.dataset.i)]; if (!t) return;
+        const c = custById(t.j.customerId);
+        const what = b.dataset.todo;
+        if (what === 'text') return openTexter(c, t.j, b.dataset.tpl);
+        if (what === 'email') return openCompose(c, t.j, { template: b.dataset.tpl, onSent: () => { if (b.dataset.tpl === 'followup') snoozeJob(t.j, inDays(3), true).then(render); else render(); } });
+        b.disabled = true;
+        if (what === 'later') await snoozeJob(t.j, inDays(3));
+        if (what === 'done') await snoozeJob(t.j, t.j.inspectionAt ? dayAfter(t.j.inspectionAt.slice(0, 10)) : inDays(1));
+        if (what === 'noreview') await markReviewAsked(t.j);
+        render();
+      };
     });
   }
 
