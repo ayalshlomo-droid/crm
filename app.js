@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.5.7';
+  const APP_VERSION = '1.5.8';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -202,8 +202,8 @@
       case 'lead': { const c = custById(j.customerId); return (c && c.source ? c.source + ' · ' : '') + ago(j.stageAt || j.createdAt); }
       case 'inspection': return j.inspectionAt ? fmtDateTime(j.inspectionAt) : 'No inspection time yet';
       case 'proposal': { const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId]; return [money(j.price), 'sent ' + ago(j.stageAt), ag && ag.opens ? 'opened ' + ag.opens + '×' : ''].filter(Boolean).join(' · '); }
-      case 'signed': return j.jobDate ? 'Job ' + fmtDate(j.jobDate) : 'Signed ' + ago(j.stageAt) + ' · pick a date';
-      case 'scheduled': return j.jobDate ? fmtDate(j.jobDate) : 'No date yet';
+      case 'signed': { const n = nextWorkDay(j); return n ? 'Work ' + wdShort(n) : 'Signed ' + ago(j.stageAt) + ' · pick work days'; }
+      case 'scheduled': { const n = nextWorkDay(j), l = wdList(j); return n ? 'Next: ' + wdShort(n) + (n.time ? ' · ' + hhmm(n.time) : '') + (l.length > 1 ? ' (' + l.length + ' days)' : '') : (l.length ? 'Work days done' : 'No work days yet'); }
       case 'completed': return [money(j.price), j.endDate ? 'done ' + fmtDate(j.endDate) : ''].filter(Boolean).join(' · ') || 'Done';
       case 'paid': return money(j.price) || 'Paid';
       case 'lost': return 'Lost ' + ago(j.stageAt);
@@ -213,7 +213,7 @@
   function followUp(j) { const t = todosFor(j); return t.length ? t[0].text : ''; }
   function sortKey(j) {
     if (j.stage === 'inspection') return j.inspectionAt || '9999';
-    if (j.stage === 'scheduled' || j.stage === 'signed') return j.jobDate || '9999';
+    if (j.stage === 'scheduled' || j.stage === 'signed') { const n = nextWorkDay(j); return n ? n.date + (n.time || '') : '9999'; }
     return String(9e15 - new Date(j.stageAt || j.createdAt).getTime()).padStart(16, '0');
   }
 
@@ -430,8 +430,8 @@
         '<label class="f span2">Job name<input name="title" value="' + esc(j.title) + '" autocomplete="off"></label>' +
         '<label class="f">Job #<input name="jobNo" value="' + esc(j.jobNo) + '" autocomplete="off"></label>' +
         '<label class="f">Inspection date &amp; time<input name="inspectionAt" type="datetime-local" value="' + esc(j.inspectionAt) + '"></label>' +
-        '<label class="f">Job date<input name="jobDate" type="date" value="' + esc(j.jobDate) + '"></label>' +
-        '<label class="f">Finish date<input name="endDate" type="date" value="' + esc(j.endDate) + '"></label>' +
+        '<label class="f">Expected start <span class="hint">on the agreement</span><input name="jobDate" type="date" value="' + esc(j.jobDate) + '"></label>' +
+        '<label class="f">Expected completion <span class="hint">on the agreement</span><input name="endDate" type="date" value="' + esc(j.endDate) + '"></label>' +
         '<label class="f">Price<input name="price" inputmode="decimal" value="' + esc(j.price ? money(j.price) : '') + '" placeholder="$0" autocomplete="off"></label>' +
         '<label class="f">Deposit<input name="deposit" inputmode="decimal" value="' + esc(j.deposit ? money(j.deposit) : '') + '" placeholder="$0" autocomplete="off"></label>' +
         '<div class="f"><span>Balance due</span><div class="balance" id="bal">' + (bal === '' ? '—' : money(bal)) + '</div></div>' +
@@ -482,6 +482,7 @@
             jobForm(cur)
             : '<p class="muted">No jobs yet. Tap + New job.</p>') +
         '</section>' +
+        (cur && cur.stage !== 'lost' ? workDaysHtml(cur) : '') +
         (cur ? docsSectionHtml() : '') +
         (cur ? photoSectionHtml(cur) : '') +
         '<section class="card"><div class="row"><h2>Emails</h2><span class="muted small">with this customer, from atticsafe@gmail.com</span><span class="spacer"></span><button type="button" class="btn" id="cemail2">Write email</button></div>' +
@@ -562,6 +563,7 @@
     loadEmails(c);
     if (cur) loadPhotos(c, cur);
     if (cur) loadDocs(c, cur);
+    if (cur && cur.stage !== 'lost') drawWorkDays(c, cur);
     loadTexts(c);
     $('#cdelete').onclick = () => deleteCustomerFlow(c);
     $('#cbook').onclick = () => {
@@ -697,6 +699,14 @@
       }),
     },
   };
+  TEMPLATES.schedule = {
+    name: 'Work schedule',
+    make: (c, j) => ({
+      subject: 'Your work schedule – Attic Safe',
+      body: 'Hi ' + firstName(c) + ',\n\nHere is the schedule for the work' + (c.address ? ' at ' + c.address : '') + ':\n\n' + (wdList(j).length ? scheduleLines(j) : '[work days]') + '\n\n' +
+        'Please make sure we can get to the attic opening, and keep pets away from the work area. If anything changes, just reply to this email or call us at ' + PHONE + '.\n\nSee you soon!',
+    }),
+  };
   function reviewLink() { const st = S.settings || {}; return st.reviewRequestUrl || st.reviewsUrl || 'https://www.google.com/search?q=Attic+Safe+Reviews'; }
   async function markReviewAsked(job) {
     if (!job || job.reviewAt) return;
@@ -743,7 +753,7 @@
       if (!to.length) { err.textContent = 'Pick or type at least one email address.'; return; }
       const subject = f.subject ? f.subject.value.trim() : opts.reply.subject;
       if (!subject) { err.textContent = 'Add a subject.'; f.subject.focus(); return; }
-      if (/\[(date|time|address|photo link)\]/.test(f.body.value + subject)) { err.textContent = 'Fill in the [date]/[time]/[address] parts first (save the inspection time on the job).'; return; }
+      if (/\[(date|time|address|photo link|work days)\]/.test(f.body.value + subject)) { err.textContent = /\[work days\]/.test(f.body.value) ? 'Add the work days on the job first.' : 'Fill in the [date]/[time]/[address] parts first (save the inspection time on the job).'; return; }
       const btn = $('#msend', m); btn.disabled = true; btn.textContent = 'Sending…';
       try {
         const out = await api('sendEmail', { customerId: c.id, jobId: job ? job.id : '', to, subject, body: f.body.value, threadId: opts.reply ? opts.reply.id : '' });
@@ -807,15 +817,12 @@
         const d = j.inspectionAt.slice(0, 10);
         if (d >= from && d <= to) out.push({ kind: 'insp', date: d, sort: j.inspectionAt, time: timeOf(j.inspectionAt), job: j, cust: c });
       }
-      if (S.calShow !== 'insp' && j.jobDate) {
-        const end = j.endDate && j.endDate >= j.jobDate ? j.endDate : j.jobDate;
-        let d = parseLocal(j.jobDate), n = 0;
-        const total = Math.round((parseLocal(end) - d) / 86400000) + 1;
-        while (ymd(d) <= end && n < 60) {
-          const s = ymd(d);
-          if (s >= from && s <= to) out.push({ kind: 'job', date: s, sort: s + 'T00:00', time: total > 1 ? 'Day ' + (n + 1) + ' of ' + total : 'Job', job: j, cust: c });
-          d = addDays(d, 1); n++;
-        }
+      // Only the work days block the calendar (the agreement's expected start/completion don't).
+      if (S.calShow !== 'insp') {
+        const l = wdList(j);
+        l.forEach((wd, i) => {
+          if (wd.date >= from && wd.date <= to) out.push({ kind: 'job', date: wd.date, sort: wd.date + 'T' + (wd.time || '00:00'), time: (wd.time ? hhmm(wd.time) + ' · ' : '') + (l.length > 1 ? wdLabel(l, i) : 'Job'), note: wd.note, job: j, cust: c });
+        });
       }
     });
     return out.sort((a, b) => (a.sort < b.sort ? -1 : 1));
@@ -824,7 +831,7 @@
     const multi = jobsOf(e.cust.id).length > 1;
     return '<a class="ev ' + e.kind + '" href="#/c/' + esc(e.cust.id) + '/j/' + esc(e.job.id) + '" title="' + esc(e.cust.name + ' — ' + (e.kind === 'insp' ? 'inspection' : e.job.title)) + '">' +
       '<span class="ev-t">' + esc(e.time) + '</span> <span class="ev-n">' + esc(compact ? e.cust.name.split(' ')[0] + (e.cust.name.split(' ')[1] ? ' ' + e.cust.name.split(' ')[1][0] + '.' : '') : e.cust.name) + '</span>' +
-      (compact ? '' : '<span class="ev-s">' + esc(e.kind === 'insp' ? 'Inspection · ' + cityOf(e.cust.address) : (multi ? e.job.title + ' · ' : '') + cityOf(e.cust.address)) + '</span>') + '</a>';
+      (compact ? '' : '<span class="ev-s">' + esc(e.kind === 'insp' ? 'Inspection · ' + cityOf(e.cust.address) : (multi ? e.job.title + ' · ' : '') + (e.note ? e.note + ' · ' : '') + cityOf(e.cust.address)) + '</span>') + '</a>';
   }
 
   function renderCalendar() {
@@ -874,7 +881,7 @@
         '<div class="evs" style="margin-top:10px">' + ((by[sel] || []).length ? by[sel].map((e) => evHtml(e, false)).join('') : '<div class="muted small">Nothing booked.</div>') + '</div></section>';
     }
 
-    const noDate = S.jobs.filter((j) => (S.who === 'all' || j.owner === S.who) && ((j.stage === 'inspection' && !j.inspectionAt) || ((j.stage === 'signed' || j.stage === 'scheduled') && !j.jobDate)));
+    const noDate = S.jobs.filter((j) => (S.who === 'all' || j.owner === S.who) && ((j.stage === 'inspection' && !j.inspectionAt) || ((j.stage === 'signed' || j.stage === 'scheduled') && !wdList(j).length)));
     const html = '<div class="page-head"><div><h1>' + esc(heading) + '</h1><p class="muted small" style="margin:6px 0 0">Only in the CRM — nothing goes to your personal calendar.</p></div>' +
       '<div class="row"><div class="seg" role="group" aria-label="View">' +
         '<button type="button" data-mode="week" class="' + (mode === 'week' ? 'on' : '') + '" aria-pressed="' + (mode === 'week') + '">Week</button>' +
@@ -889,7 +896,7 @@
       grid +
       (noDate.length ? '<section class="card" style="margin-top:16px"><h2>Needs a date</h2><div class="nodate">' + noDate.map((j) => {
         const c = custById(j.customerId) || { name: '?' };
-        return '<a class="chip" href="#/c/' + esc(j.customerId) + '/j/' + esc(j.id) + '">' + esc(c.name) + ' · ' + esc(j.stage === 'inspection' ? 'inspection time' : 'job date') + '</a>';
+        return '<a class="chip" href="#/c/' + esc(j.customerId) + '/j/' + esc(j.id) + '">' + esc(c.name) + ' · ' + esc(j.stage === 'inspection' ? 'inspection time' : 'work days') + '</a>';
       }).join('') + '</div></section>' : '');
     app.innerHTML = shell('calendar', html);
     bindShell();
@@ -1536,7 +1543,8 @@
     w.header('COMPLETION REPORT');
     w.text('FINAL WORK COMPLETION & CUSTOMER ACCEPTANCE', { font: w.F.bold, size: 12, color: w.navy, after: 6 });
     w.rows([['Contract / Job #', j.jobNo], ['Customer Name(s)', c.name], ['Property Address', c.address], ['Project Manager', S.user.display + ', Attic Safe'], ['Project Manager Phone', PHONE],
-      ['Project Start Date', fmtD(j.jobDate)], ['Project Completion Date', fmtD(j.endDate || j.jobDate)]], w.M, w.W - 2 * w.M);
+      // The report uses the real work days when there are any (the agreement keeps the expected dates).
+      ['Project Start Date', fmtD(wdList(j).length ? wdList(j)[0].date : j.jobDate)], ['Project Completion Date', fmtD(wdList(j).length ? lastWorkDay(j).date : (j.endDate || j.jobDate))]], w.M, w.W - 2 * w.M);
     w.heading('WORK PERFORMED');
     w.text(workText || '-', { size: 10, lh: 13.5, after: 4 });
     if (photos.length) {
@@ -1986,6 +1994,69 @@
     });
   }
 
+  /* ---------------- work days: the days the crew is really there (only these block the calendar) ---------------- */
+  const wdList = (j) => (j && Array.isArray(j.workDays) ? j.workDays : []);
+  const dayDiff = (a, b) => Math.round((parseLocal(b) - parseLocal(a)) / 86400000);
+  function wdLabel(list, i) {
+    const ret = i > 0 && dayDiff(list[i - 1].date, list[i].date) > 1;
+    return (ret ? 'Return visit · ' : 'Day ') + (i + 1) + ' of ' + list.length;
+  }
+  const hhmm = (t) => { if (!t) return ''; const [h, m] = t.split(':').map(Number); return ((h % 12) || 12) + ':' + String(m).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); };
+  const wdShort = (d) => parseLocal(d.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const wdLong = (d) => parseLocal(d.date).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+  const nextWorkDay = (j) => wdList(j).find((d) => d.date >= todayStr());
+  const lastWorkDay = (j) => { const l = wdList(j); return l.length ? l[l.length - 1] : null; };
+  function scheduleLines(j) {
+    const l = wdList(j);
+    return l.map((d, i) => '• ' + wdLong(d) + (d.time ? ' at ' + hhmm(d.time) : '') + (i > 0 && dayDiff(l[i - 1].date, d.date) > 1 ? ' (we come back to finish)' : '')).join('\n');
+  }
+
+  function workDaysHtml(j) {
+    return '<section class="card" id="wd-card"><div class="row"><h2>Work days</h2><span class="muted small">Only these days block your calendar. The expected start and completion above stay on the agreement.</span></div><div id="wd-body" style="margin-top:10px"></div></section>';
+  }
+  function drawWorkDays(c, j) {
+    const box = $('#wd-body'); if (!box) return;
+    const l = wdList(j);
+    const last = lastWorkDay(j);
+    const nextDate = last ? ymd(addDays(parseLocal(last.date), 1)) : (j.jobDate && j.jobDate >= todayStr() ? j.jobDate : todayStr());
+    const out = l.filter((d) => (j.jobDate && d.date < j.jobDate) || ((j.endDate || j.jobDate) && d.date > (j.endDate || j.jobDate)));
+    box.innerHTML =
+      (l.length ? '<div class="wd-list">' + l.map((d, i) => '<div class="wd-row"><div style="min-width:0;flex:1 1 200px"><b>' + esc(wdShort(d)) + '</b>' + (d.time ? ' · ' + esc(hhmm(d.time)) : '') +
+        ' <span class="muted small">' + esc(wdLabel(l, i)) + '</span>' + (d.note ? '<div class="small">' + esc(d.note) + '</div>' : '') + '</div>' +
+        '<button type="button" class="btn link" data-wdrm="' + i + '" aria-label="Remove ' + esc(wdShort(d)) + '">Remove</button></div>').join('') + '</div>'
+        : '<p class="muted small" style="margin:0 0 8px">No work days yet. Add the days the crew will be there — for example two days in a row, and a return visit a week later.</p>') +
+      (out.length ? '<p class="warn small">⚠ ' + out.map(wdShort).join(', ') + (out.length > 1 ? ' are' : ' is') + ' outside the expected start/completion on the agreement.</p>' : '') +
+      '<form class="wd-add" id="wd-form" novalidate><label class="f">Day<input name="date" type="date" value="' + esc(nextDate) + '" required></label>' +
+        '<label class="f">Start time<input name="time" type="time" value="' + esc((last && last.time) || '08:00') + '"></label>' +
+        '<label class="f wd-note">Note <span class="hint">optional</span><input name="note" maxlength="80" placeholder="e.g. Removal, Install, Final cleanup" autocomplete="off"></label>' +
+        '<button class="btn primary" id="wd-addbtn">Add day</button></form>' +
+      (l.length ? '<div class="row" style="margin-top:12px"><span class="muted small">Send the customer the schedule:</span><span class="spacer"></span>' +
+        (smsNumber(c) ? '<button type="button" class="btn" id="wd-text">Text schedule</button>' : '') + (knownEmails(c).length ? '<button type="button" class="btn" id="wd-mail">Email schedule</button>' : '') + '</div>' : '');
+    const save = async (list, msg) => {
+      const upd = { id: j.id, customerId: j.customerId, workDays: list };
+      const moveStage = list.length && j.stage === 'signed';
+      if (moveStage) upd.stage = 'scheduled';
+      $$('button', box).forEach((b) => { b.disabled = true; });
+      try {
+        const out2 = await api('saveJob', { job: upd });
+        Object.assign(j, out2.job); saveCache(); delete S.activity[c.id];
+        toast(msg + (moveStage ? ' · job moved to Scheduled' : ''));
+        const jf = $('#jform');
+        if (moveStage && !(jf && jf.dataset.dirty === '1')) renderCustomer(c.id, j.id); else { drawWorkDays(c, j); loadTimeline(c.id); }
+      } catch (e) { toast(e.message, { bad: true }); drawWorkDays(c, j); }
+    };
+    $('#wd-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const f = e.target;
+      if (!f.date.value) { toast('Pick the day', { bad: true }); return; }
+      if (l.some((d) => d.date === f.date.value)) { toast('That day is already on the list', { bad: true }); return; }
+      save(l.concat([{ date: f.date.value, time: f.time.value, note: f.note.value.trim() }]).sort((a, b) => (a.date < b.date ? -1 : 1)), 'Work day added: ' + wdShort({ date: f.date.value }));
+    });
+    $$('[data-wdrm]', box).forEach((b) => { b.onclick = () => { const d = l[Number(b.dataset.wdrm)]; save(l.filter((x) => x !== d), 'Removed ' + wdShort(d)); }; });
+    if ($('#wd-text')) $('#wd-text').onclick = () => openTexter(c, j, 'schedule');
+    if ($('#wd-mail')) $('#wd-mail').onclick = () => openCompose(c, j, { template: 'schedule' });
+  }
+
   /* ---------------- step 5: texts, follow-ups, review requests, drive time ---------------- */
   const driveLabel = (min) => { min = Number(min) || 0; return min >= 60 ? Math.floor(min / 60) + ' h ' + (min % 60) + ' min' : min + ' min'; };
   const myFirst = () => String((S.user && (S.user.display || S.user.name)) || '').split(' ')[0];
@@ -1999,6 +2070,8 @@
     onway: { name: 'On our way', make: (c) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. We are on our way and should be there in about ' + (c.driveMin ? driveLabel(c.driveMin) : '30 minutes') + '.' },
     followup: { name: 'Proposal follow-up', make: (c) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Just checking in on the proposal I emailed you. Any questions I can answer?' },
     sign: { name: 'Agreement signing link', make: (c, j) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is the link to review and sign your service agreement on your phone: ' + (j && j.agreementId ? signLinkOf(j.agreementId) : '[link]') },
+    schedule: { name: 'Work schedule', make: (c, j) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Your work schedule: ' +
+      (wdList(j).length ? wdList(j).map((d, i, l) => wdShort(d) + (d.time ? ' at ' + hhmm(d.time) : '') + (i > 0 && dayDiff(l[i - 1].date, d.date) > 1 ? ' (to finish)' : '')).join(', ') : '[work days]') + '. See you then!' },
     review: { name: 'Review request', make: (c) => 'Hi ' + firstName(c) + ', thank you for choosing Attic Safe! If you have a minute, a quick Google review would mean a lot to us: ' + reviewLink() },
   };
 
@@ -2008,7 +2081,7 @@
     key = key || (j && j.stage === 'inspection' && j.inspectionAt && j.inspectionAt.slice(0, 10) >= todayStr() ? 'reminder' : 'blank');
     const html = '<form id="tform" novalidate>' +
       '<p class="muted small" style="margin:0 0 10px">To <b>' + esc(prettyPhone(firstPhone(c.phone) || c.phone)) + '</b>. This opens your texting app with the message ready — you press send there.</p>' +
-      '<label class="f">Message<select name="tpl">' + Object.keys(TEXTS).filter((k) => k !== 'sign' || (j && j.agreementId)).map((k) => '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>' + esc(TEXTS[k].name) + '</option>').join('') + '</select></label>' +
+      '<label class="f">Message<select name="tpl">' + Object.keys(TEXTS).filter((k) => (k !== 'sign' || (j && j.agreementId)) && (k !== 'schedule' || wdList(j).length)).map((k) => '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>' + esc(TEXTS[k].name) + '</option>').join('') + '</select></label>' +
       '<label class="f" style="margin-top:12px"><span class="sr-only">Text</span><textarea name="body" rows="6" style="min-height:140px">' + esc(TEXTS[key].make(c, j)) + '</textarea></label>' +
       '<div class="row" style="margin-top:12px"><a class="btn primary" id="tgo" href="#">Open in my texting app</a><button type="button" class="btn" data-close>Cancel</button></div></form>';
     const m = openModal('Text ' + c.name, html);
@@ -2026,6 +2099,7 @@
       const onBoard = !!$('#todo');
       const after = () => setTimeout(() => { if (onBoard && $('#todo') && !$('.modal-wrap')) render(); }, 400);
       if (j && ['followup', 'reminder'].indexOf(tpl) >= 0) snoozeJob(j, tpl === 'reminder' && j.inspectionAt ? dayAfter(j.inspectionAt.slice(0, 10)) : inDays(3), true).then(after);
+      else if (j && tpl === 'schedule' && nextWorkDay(j) && nextWorkDay(j).date <= inDays(1)) snoozeJob(j, dayAfter(nextWorkDay(j).date), true).then(after);
       else if (tpl === 'review') setTimeout(after, 1500);
     });
   }
@@ -2064,7 +2138,11 @@
       if (ag && ag.status === 'sent' && ag.opens && d >= 2) out.push({ kind: 'followup', text: 'Opened the agreement ' + ag.opens + '× but hasn’t signed — follow up' });
       else if (d >= 3) out.push({ kind: 'followup', text: 'No answer for ' + Math.floor(d) + ' days — follow up' });
     }
-    if (j.stage === 'scheduled' && j.jobDate && (j.endDate || j.jobDate) < today) out.push({ kind: 'open', text: 'Job date passed — mark completed' });
+    const wl = wdList(j), lastWd = lastWorkDay(j), nextWd = nextWorkDay(j);
+    if ((j.stage === 'signed' || j.stage === 'scheduled') && !wl.length) out.push({ kind: 'open', text: 'Pick the work days' });
+    if ((j.stage === 'signed' || j.stage === 'scheduled') && nextWd && (nextWd.date === today || nextWd.date === inDays(1)) && !(nextWd.date === today && nextWd.time && parseLocal(nextWd.date + 'T' + nextWd.time) < new Date()))
+      out.push({ kind: 'workrem', until: dayAfter(nextWd.date), text: 'Work ' + (nextWd.date === today ? 'today' : 'tomorrow') + (nextWd.time ? ' at ' + hhmm(nextWd.time) : '') + ' — send a reminder' });
+    if (j.stage === 'scheduled' && lastWd && lastWd.date < today) out.push({ kind: 'open', text: 'Last work day passed — mark completed' });
     if ((j.stage === 'completed' || j.stage === 'paid') && !j.reviewAt && d >= 2 && d < 60) out.push({ kind: 'review', text: 'Ask for a review' });
     if (j.stage === 'completed' && d >= 3) out.push({ kind: 'open', text: 'Not marked paid yet' });
     return out;
@@ -2077,7 +2155,7 @@
     const items = [];
     jobs.forEach((j) => todosFor(j).forEach((t) => items.push(Object.assign({ j }, t))));
     if (!items.length) return '';
-    const order = { reminder: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
+    const order = { reminder: 0, workrem: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
     items.sort((a, b) => order[a.kind] - order[b.kind]);
     return '<section class="card todo" id="todo"><div class="row"><h2>To do</h2><span class="count">' + items.length + '</span><span class="muted small">Nothing is sent by itself — tap to text or email.</span></div>' +
       items.slice(0, 12).map((t, i) => {
@@ -2085,6 +2163,7 @@
         const hasPhone = !!smsNumber(c), hasMail = knownEmails(c).length > 0;
         let btns = '';
         if (t.kind === 'reminder') btns = (hasPhone ? '<button type="button" class="btn" data-todo="text" data-tpl="reminder" data-i="' + i + '">Text reminder</button>' : '') + '<button type="button" class="btn" data-todo="done" data-i="' + i + '">Done</button>';
+        else if (t.kind === 'workrem') btns = (hasPhone ? '<button type="button" class="btn" data-todo="text" data-tpl="schedule" data-i="' + i + '">Text schedule</button>' : '') + (hasMail ? '<button type="button" class="btn" data-todo="email" data-tpl="schedule" data-i="' + i + '">Email</button>' : '') + '<button type="button" class="btn" data-todo="done" data-i="' + i + '">Done</button>';
         else if (t.kind === 'followup') btns = (hasPhone ? '<button type="button" class="btn" data-todo="text" data-tpl="followup" data-i="' + i + '">Text</button>' : '') + (hasMail ? '<button type="button" class="btn" data-todo="email" data-tpl="followup" data-i="' + i + '">Email</button>' : '') + '<button type="button" class="btn link" data-todo="later" data-i="' + i + '">In 3 days</button>';
         else if (t.kind === 'review') btns = (hasPhone ? '<button type="button" class="btn" data-todo="text" data-tpl="review" data-i="' + i + '">Text</button>' : '') + (hasMail ? '<button type="button" class="btn" data-todo="email" data-tpl="review" data-i="' + i + '">Email</button>' : '') + '<button type="button" class="btn link" data-todo="noreview" data-i="' + i + '">Skip</button>';
         else if (t.kind === 'call') btns = (hasPhone ? '<a class="btn" href="' + esc(telUrl(firstPhone(c.phone) || c.phone)) + '">Call</a>' : '') + '<button type="button" class="btn link" data-todo="later" data-i="' + i + '">In 3 days</button>';
@@ -2097,7 +2176,7 @@
   function bindTodos(jobs) {
     const items = [];
     jobs.forEach((j) => todosFor(j).forEach((t) => items.push(Object.assign({ j }, t))));
-    const order = { reminder: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
+    const order = { reminder: 0, workrem: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
     items.sort((a, b) => order[a.kind] - order[b.kind]);
     $$('[data-todo]').forEach((b) => {
       b.onclick = async () => {
@@ -2108,7 +2187,7 @@
         if (what === 'email') return openCompose(c, t.j, { template: b.dataset.tpl, onSent: () => { if (b.dataset.tpl === 'followup') snoozeJob(t.j, inDays(3), true).then(render); else render(); } });
         b.disabled = true;
         if (what === 'later') await snoozeJob(t.j, inDays(3));
-        if (what === 'done') await snoozeJob(t.j, t.j.inspectionAt ? dayAfter(t.j.inspectionAt.slice(0, 10)) : inDays(1));
+        if (what === 'done') await snoozeJob(t.j, t.until || (t.j.inspectionAt ? dayAfter(t.j.inspectionAt.slice(0, 10)) : inDays(1)));
         if (what === 'noreview') await markReviewAsked(t.j);
         render();
       };

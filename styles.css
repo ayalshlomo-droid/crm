@@ -383,3 +383,12 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .pv-pgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
 .pv-pgrid img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; background: #e7edf1; }
 .pv-btn.navy { background: var(--navy); color: #fff; }
+
+/* work days */
+.wd-list { display: flex; flex-direction: column; margin-bottom: 10px; }
+.wd-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 9px 0; border-top: 1px solid #edf1f4; }
+.wd-row:first-child { border-top: 0; }
+.wd-add { display: grid; grid-template-columns: 1fr 1fr 2fr auto; gap: 10px; align-items: end; background: #f6f9fb; border-radius: 10px; padding: 12px; }
+.wd-add .btn { height: 44px; }
+.warn { color: #8a4b00; background: #fff6e0; border-radius: 8px; padding: 8px 10px; }
+@media (max-width: 700px) { .wd-add { grid-template-columns: 1fr 1fr; } .wd-add .wd-note, .wd-add .btn { grid-column: 1 / -1; } }
