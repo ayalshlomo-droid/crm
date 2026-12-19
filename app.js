@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.4';
+  const APP_VERSION = '1.9.5';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2715,7 +2715,7 @@
     const prev = j.inspection && typeof j.inspection === 'object' ? j.inspection : {};
     return { jobId: j.id, customerId: j.customerId, step: 1, found: prev.found || {}, notes: prev.notes || {}, on: prev.on || {}, sel: prev.sel || {},
       sqft: prev.sqft || '', custom: prev.custom || [], scope: j.scope || '', scopeEdited: !!j.scope, genScope: '', price: j.price ? String(j.price) : '',
-      pct: prev.pct != null ? String(prev.pct) : '10', priv: '', photos: prev.photos || {}, startedAt: Date.now() };
+      pct: prev.pct != null ? String(prev.pct) : '10', priv: '', photos: prev.photos || {}, jobDate: j.jobDate || '', endDate: j.endDate || '', startedAt: Date.now() };
   }
   const saveDraft = (d) => { try { localStorage.setItem(draftKey(d.jobId), JSON.stringify(d)); } catch (e) { /* phone storage full */ } };
   const numOf = (v) => Number(String(v == null ? '' : v).replace(/[^0-9.]/g, '')) || 0;
@@ -2840,6 +2840,12 @@
           '<label class="ip-money"><span>Deposit</span><input id="ip-pct" class="pct" inputmode="decimal" value="' + esc(d.pct) + '" autocomplete="off" aria-label="Deposit percent"><span class="muted">%</span><b id="ip-dep"></b></label>' +
           '<div class="ip-money total"><span>Balance at completion</span><b id="ip-bal"></b></div>' +
         '</section>' +
+        // Expected start / completion: they go on the service agreement (so it doesn't say "not scheduled yet").
+        '<section class="ip-card"><h2 class="ip-h" style="margin:0">Schedule <span class="muted small" style="font-weight:400">— goes on the service agreement</span></h2>' +
+          '<div class="ip-dates">' +
+            '<label class="f">Expected start<input id="ip-start" type="date" value="' + esc(d.jobDate == null ? (j.jobDate || '') : d.jobDate) + '"></label>' +
+            '<label class="f">Expected completion<input id="ip-finish" type="date" value="' + esc(d.endDate == null ? (j.endDate || '') : d.endDate) + '"></label>' +
+          '</div></section>' +
         '<label class="f"><span>Private note <span class="hint">only you see it — goes on the timeline</span></span><textarea id="ip-priv" rows="2" placeholder="e.g. Dog in the backyard, needs the 12 ft ladder">' + esc(d.priv) + '</textarea></label>';
       foot = '<button type="button" class="ip-next" id="ip-sign">Sign now on this phone</button>' +
         '<div class="ip-foot2"><button type="button" class="btn navy-outline" id="ip-prop">Send proposal</button><button type="button" class="btn navy-outline" id="ip-save">Save to CRM</button></div>';
@@ -2916,24 +2922,39 @@
       $('#ip-price').oninput = (e) => { d.price = e.target.value; saveDraft(d); calc(); };
       $('#ip-pct').oninput = (e) => { d.pct = e.target.value; saveDraft(d); calc(); };
       $('#ip-priv').oninput = (e) => { d.priv = e.target.value; saveDraft(d); };
+      if (d.jobDate == null) d.jobDate = j.jobDate || '';
+      if (d.endDate == null) d.endDate = j.endDate || '';
+      $('#ip-start').onchange = (e) => {
+        d.jobDate = e.target.value;
+        // A one-day job is the usual case: completion starts as the same day (change it if it's longer).
+        if (d.jobDate && (!d.endDate || d.endDate < d.jobDate)) { d.endDate = d.jobDate; $('#ip-finish').value = d.endDate; }
+        saveDraft(d);
+      };
+      $('#ip-finish').onchange = (e) => { d.endDate = e.target.value; saveDraft(d); };
+      const datesOk = () => {
+        if (d.jobDate && d.endDate && d.endDate < d.jobDate) { toast('Expected completion is before the expected start.', { bad: true }); $('#ip-finish').focus(); return false; }
+        return true;
+      };
       const payload = () => {
         const { p, dep } = calc();
         const found = INSP_FINDINGS.filter((f) => d.found[f.id]).map((f) => f.label);
         const noted = INSP_NOTES.filter((n) => d.notes[n.id]).map((n) => n.label);
         const svcs = L.services.concat(d.custom).filter((v) => d.on[v.id]).map((v) => v.name);
         const summary = 'Inspection' + (found.length ? '\nFound: ' + found.join('; ') : '') + (svcs.length ? '\nServices: ' + svcs.join(', ') : '') +
-          (noted.length ? '\nNoted conditions (not in scope): ' + noted.join(', ') : '') + (p ? '\nPrice: ' + money(p) + ' (deposit ' + money(dep) + ')' : '') + (d.priv.trim() ? '\nPrivate note: ' + d.priv.trim() : '');
+          (noted.length ? '\nNoted conditions (not in scope): ' + noted.join(', ') : '') + (p ? '\nPrice: ' + money(p) + ' (deposit ' + money(dep) + ')' : '') +
+          (d.jobDate ? '\nExpected: ' + fmtDate(d.jobDate) + (d.endDate && d.endDate !== d.jobDate ? ' – ' + fmtDate(d.endDate) : '') : '') + (d.priv.trim() ? '\nPrivate note: ' + d.priv.trim() : '');
         return { customerId: c.id, jobId: j.id, clientId: 'ins' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
           inspection: { found: d.found, notes: d.notes, on: d.on, sel: d.sel, sqft: d.sqft, custom: d.custom, pct: numOf(d.pct), photos: d.photos },
-          scope: d.scope, price: p ? String(p) : '', deposit: p ? String(dep) : '', summary };
+          scope: d.scope, price: p ? String(p) : '', deposit: p ? String(dep) : '', jobDate: d.jobDate || '', endDate: d.endDate || '', summary };
       };
       // Save: straight away when there's signal, otherwise it waits on the phone and goes up later.
       const saveIt = async (needNow) => {
         const data = payload();
-        Object.assign(j, { scope: data.scope, price: data.price, deposit: data.deposit }); saveCache();
+        Object.assign(j, { scope: data.scope, price: data.price, deposit: data.deposit, jobDate: data.jobDate, endDate: data.endDate }); saveCache();
         try {
           const out = await api('saveInspection', data);
           Object.assign(j, out.job); saveCache(); delete S.activity[c.id];
+          syncSchedule(j); // an agreement already waiting for a signature gets the new date
           d.priv = ''; saveDraft(d); return true;
         } catch (e) {
           if (e.code !== 'network') throw e;
@@ -2945,6 +2966,7 @@
       };
       const busy = (b, txt) => { const old = b.textContent; $$('.ip-foot button').forEach((x) => { x.disabled = true; }); b.textContent = txt; return () => { $$('.ip-foot button').forEach((x) => { x.disabled = false; }); b.textContent = old; }; };
       $('#ip-save').onclick = async (e) => {
+        if (!datesOk()) return;
         const done = busy(e.currentTarget, 'Saving…');
         try { const now = await saveIt(false); toast(now ? 'Saved to the CRM' : 'Saved on the phone — it goes to the CRM when there’s signal'); }
         catch (err) { toast(err.message, { bad: true }); }
@@ -2952,6 +2974,7 @@
       };
       $('#ip-prop').onclick = async (e) => {
         if (!numOf(d.price)) { toast('Enter the total price first.', { bad: true }); $('#ip-price').focus(); return; }
+        if (!datesOk()) return;
         const done = busy(e.currentTarget, 'Saving…');
         try {
           await saveIt(true);
@@ -2966,6 +2989,7 @@
       $('#ip-sign').onclick = async (e) => {
         if (!numOf(d.price)) { toast('Enter the total price first.', { bad: true }); $('#ip-price').focus(); return; }
         if (!d.scope.trim()) { toast('The scope of work is empty.', { bad: true }); return; }
+        if (!datesOk()) return;
         if (!(await ensureMySig())) return;
         const win = window.open('about:blank', '_blank'); // opened now, so the phone doesn't block it later
         const done = busy(e.currentTarget, 'Making the agreement…');
