@@ -71,7 +71,7 @@
       var how = { square: 'card', card: 'card', check: 'check', zelle: 'Zelle', cash: 'cash' }[p.method] || '';
       show('<div class="card paid"><div class="check">✓</div><h1>Thank you' + (p.first ? ', ' + esc(p.first) : '') + '!</h1>' +
         '<p class="muted">Your ' + esc(p.what.toLowerCase()) + ' of <b>' + money(p.amount) + '</b> is paid' + (how ? ' by ' + how : '') + '.' +
-        (p.method === 'square' ? ' Square emailed you a receipt.' : '') + '</p></div>' + foot);
+        (p.receipt ? ' We emailed you a receipt.' : '') + '</p></div>' + foot);
       return;
     }
     var html = (p.test ? '<div class="test">TEST MODE — no real money is charged.</div>' : '') +
