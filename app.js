@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.7.2';
+  const APP_VERSION = '1.7.3';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -431,6 +431,17 @@
     bindShell();
   }
 
+  // Big, easy-to-see inspection line at the top of the job (upcoming ones always; past ones while still before signing).
+  function inspBannerHtml(j) {
+    const d = parseLocal(j.inspectionAt);
+    if (!d || j.stage === 'lost') return '';
+    const past = d.getTime() < Date.now() - 2 * 3600000;
+    if (past && ['lead', 'inspection', 'proposal'].indexOf(j.stage) < 0) return '';
+    const day = j.inspectionAt.slice(0, 10), tmr = ymd(addDays(new Date(), 1));
+    const when = (day === todayStr() ? 'Today, ' : day === tmr ? 'Tomorrow, ' : '') + d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }) + ' · ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return '<div class="insp-banner' + (past ? ' past' : '') + '" id="inspbanner"><span class="ib-ic" aria-hidden="true">🔍</span><span>' + (past ? 'Inspection was ' : 'Inspection: ') + '<b>' + esc(when) + '</b></span></div>';
+  }
+
   function jobForm(j) {
     const bal = finalBalance(j);
     const cos = coList(j), waiting = cos.filter((o) => !o.signedAt).length;
@@ -440,7 +451,10 @@
       '<div class="grid g3" style="margin-top:18px">' +
         '<label class="f span2">Job name<input name="title" value="' + esc(j.title) + '" autocomplete="off"></label>' +
         '<label class="f">Job #<input name="jobNo" value="' + esc(j.jobNo) + '" autocomplete="off"></label>' +
-        '<label class="f">Inspection date &amp; time<input name="inspectionAt" type="datetime-local" value="' + esc(j.inspectionAt) + '"></label>' +
+        // Date and time in two boxes, so the time always shows (one combined box got cut off on phones with bigger text).
+        '<div class="f insp-f"><span>Inspection date &amp; time</span><div class="insp2">' +
+          '<input name="inspDate" type="date" aria-label="Inspection date" value="' + esc(String(j.inspectionAt || '').slice(0, 10)) + '">' +
+          '<input name="inspTime" type="time" step="900" aria-label="Inspection time" value="' + esc(String(j.inspectionAt || '').slice(11, 16)) + '"></div></div>' +
         '<label class="f">Expected start <span class="hint">on the agreement</span><input name="jobDate" type="date" value="' + esc(j.jobDate) + '"></label>' +
         '<label class="f">Expected completion <span class="hint">on the agreement</span><input name="endDate" type="date" value="' + esc(j.endDate) + '"></label>' +
         '<label class="f">' + (cos.length ? 'Original price' : 'Price') + '<input name="price" inputmode="decimal" value="' + esc(j.price ? money(j.price) : '') + '" placeholder="$0" autocomplete="off"></label>' +
@@ -486,6 +500,7 @@
           '<div class="tabs"><h2 style="margin-right:8px">Jobs</h2>' +
             js.map((j) => '<button type="button" class="tab' + (cur && j.id === cur.id ? ' on' : '') + '" data-tab="' + esc(j.id) + '" aria-pressed="' + !!(cur && j.id === cur.id) + '">' + esc(j.title) + (j.stage === 'lost' ? ' (lost)' : '') + '</button>').join('') +
             '<button type="button" class="tab add" id="newjob">+ New job</button></div>' +
+          (cur ? inspBannerHtml(cur) : '') +
           (cur ? '<ol class="stepper" aria-label="Stage">' + STAGES.map((s, i) =>
               '<li><button type="button" data-stage="' + s.id + '" class="' + (cur.stage === 'lost' ? '' : i < curIdx ? 'done' : i === curIdx ? 'now' : '') + '" aria-current="' + (i === curIdx ? 'step' : 'false') + '">' + (i < curIdx && cur.stage !== 'lost' ? '✓ ' : '') + esc(s.name) + '</button></li>').join('') + '</ol>' +
             (cur.stage === 'lost' ? '<div class="lostbar">This job is marked lost. <button type="button" class="btn link" data-stage="lead">Reopen as lead</button></div>'
@@ -533,7 +548,7 @@
       jf.price.addEventListener('input', upd); jf.deposit.addEventListener('input', upd);
       jf.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const job = { id: cur.id, customerId: c.id, title: jf.title.value, jobNo: jf.jobNo.value, inspectionAt: jf.inspectionAt.value, jobDate: jf.jobDate.value, endDate: jf.endDate.value, price: jf.price.value, deposit: jf.deposit.value, scope: jf.scope.value, owner: jf.owner.value };
+        const job = { id: cur.id, customerId: c.id, title: jf.title.value, jobNo: jf.jobNo.value, inspectionAt: jf.inspDate.value ? jf.inspDate.value + 'T' + (String(jf.inspTime.value || '').slice(0, 5) || '09:00') : '', jobDate: jf.jobDate.value, endDate: jf.endDate.value, price: jf.price.value, deposit: jf.deposit.value, scope: jf.scope.value, owner: jf.owner.value };
         const btn = $('#jsave'); btn.disabled = true; btn.textContent = 'Saving…';
         try {
           const out = await api('saveJob', { job });
@@ -885,7 +900,7 @@
           // The day is tappable (shows that day below); each name is its own link straight to the customer's page.
           return '<div role="button" tabindex="0" class="mday' + (d.getMonth() !== month ? ' other' : '') + (s === today ? ' today' : '') + (s === sel ? ' sel' : '') + '" data-pick="' + s + '" aria-label="' + esc(d.toDateString() + ', ' + list.length + ' item' + (list.length === 1 ? '' : 's')) + '">' +
             '<span class="mnum">' + d.getDate() + '</span>' +
-            '<span class="mchips">' + list.slice(0, 3).map((e) => '<a class="mchip ' + e.kind + '" href="#/c/' + esc(e.cust.id) + '/j/' + esc(e.job.id) + '" title="' + esc(e.cust.name + ' — open customer') + '">' + (e.kind === 'insp' ? '<span class="mt">' + esc(e.time.replace(':00', '').replace(' ', '').toLowerCase()) + ' </span>' : '') + esc(e.cust.name.split(' ')[0]) + '</a>').join('') +
+            '<span class="mchips">' + list.slice(0, 3).map((e) => '<a class="mchip ' + e.kind + '" href="#/c/' + esc(e.cust.id) + '/j/' + esc(e.job.id) + '" title="' + esc(e.cust.name + ' — open customer') + '">' + (e.kind === 'insp' ? '<span class="mt">' + esc(e.time) + '</span>' : '') + '<span class="mn">' + esc(e.cust.name.split(' ')[0]) + '</span><span class="mn2">' + esc(e.cust.name.split(' ').slice(1).join(' ') ? ' ' + e.cust.name.split(' ').slice(1).join(' ') : '') + '</span></a>').join('') +
             (list.length > 3 ? '<span class="more">+' + (list.length - 3) + ' more</span>' : '') + '</span>' +
             '<span class="mdots">' + list.slice(0, 5).map((e) => '<i class="' + e.kind + '"></i>').join('') + '</span></div>';
         }).join('') + '</div></div>' +
