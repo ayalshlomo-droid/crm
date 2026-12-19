@@ -520,3 +520,6 @@ label.btn.busy { opacity: .5; pointer-events: none; }
 /* Inspection: expected start / completion side by side */
 .ip-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .ip-dates input { width: 100%; min-width: 0; box-sizing: border-box; }
+/* Inspection footer: a quiet "Save to CRM only" under the two send buttons */
+.ip-save-link { display: block; width: 100%; margin-top: 6px; height: 40px; border: 0; background: transparent; color: var(--navy); font: inherit; font-size: 15px; font-weight: 700; text-decoration: underline; cursor: pointer; }
+.ip-foot2 .btn { font-size: 15px; padding: 0 8px; line-height: 1.15; white-space: normal; }

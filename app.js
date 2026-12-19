@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.5';
+  const APP_VERSION = '1.9.6';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2848,7 +2848,8 @@
           '</div></section>' +
         '<label class="f"><span>Private note <span class="hint">only you see it — goes on the timeline</span></span><textarea id="ip-priv" rows="2" placeholder="e.g. Dog in the backyard, needs the 12 ft ladder">' + esc(d.priv) + '</textarea></label>';
       foot = '<button type="button" class="ip-next" id="ip-sign">Sign now on this phone</button>' +
-        '<div class="ip-foot2"><button type="button" class="btn navy-outline" id="ip-prop">Send proposal</button><button type="button" class="btn navy-outline" id="ip-save">Save to CRM</button></div>';
+        '<div class="ip-foot2"><button type="button" class="btn navy-outline" id="ip-sendag">Send agreement to sign</button><button type="button" class="btn navy-outline" id="ip-prop">Send proposal</button></div>' +
+        '<button type="button" class="ip-save-link" id="ip-save">Save to CRM only</button>';
     }
 
     app.innerHTML = inspHeader({ title: titles[d.step], label: 'Step ' + d.step + ' of 3', backAction: true, cust: c, step: d.step }) +
@@ -2990,9 +2991,10 @@
         if (!numOf(d.price)) { toast('Enter the total price first.', { bad: true }); $('#ip-price').focus(); return; }
         if (!d.scope.trim()) { toast('The scope of work is empty.', { bad: true }); return; }
         if (!datesOk()) return;
+        const btn = e.currentTarget;
         if (!(await ensureMySig())) return;
         const win = window.open('about:blank', '_blank'); // opened now, so the phone doesn't block it later
-        const done = busy(e.currentTarget, 'Making the agreement…');
+        const done = busy(btn, 'Making the agreement…');
         try {
           await saveIt(true);
           const built = await buildAgreement(c, j);
@@ -3002,6 +3004,40 @@
           if (win) win.location.href = signLinkOf(ag.id); else location.href = signLinkOf(ag.id);
           location.hash = '#/c/' + c.id + '/j/' + j.id;
         } catch (err) { if (win) win.close(); toast(err.message, { bad: true }); done(); }
+      };
+      // Send the service agreement to sign on the customer's own phone: emailed by the signing app, and a text if you want.
+      $('#ip-sendag').onclick = async (e) => {
+        const btn = e.currentTarget; // kept: the event's button is gone after the first await
+        if (!numOf(d.price)) { toast('Enter the total price first.', { bad: true }); $('#ip-price').focus(); return; }
+        if (!d.scope.trim()) { toast('The scope of work is empty.', { bad: true }); return; }
+        if (!datesOk()) return;
+        const old = j.agreementId && S.signRecs[j.agreementId];
+        if (!confirm((c.email ? 'Email the service agreement to ' + c.email + ' to sign?' : 'There’s no email saved for ' + c.name + '. Make the agreement and text the signing link?') +
+          (old && old.status === 'sent' ? '\n\nThe agreement sent before will stop working.' : ''))) return;
+        if (!(await ensureMySig())) return;
+        const done = busy(btn, 'Making the agreement…');
+        try {
+          await saveIt(true);
+          const built = await buildAgreement(c, j);
+          btn.textContent = 'Sending…';
+          const ag = await createSignDoc(c, j, 'agreement', built);
+          j.agreementId = ag.id;
+          let emailed = false;
+          if (c.email) { const em = await sapi('emailLink', { id: ag.id }); if (em.agreement) S.signRecs[ag.id] = em.agreement; emailed = true; }
+          noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign from the inspection' + (emailed ? ' (emailed to ' + c.email + ')' : ''));
+          localStorage.removeItem(draftKey(j.id)); S.inspecting = false;
+          done();
+          // Offer a text with the link too (customers often see a text before an email).
+          const phone = smsNumber(c);
+          const m = openModal(emailed ? 'Agreement emailed' : 'Agreement ready',
+            '<p style="margin:0 0 14px">' + (emailed ? 'The service agreement was emailed to <b>' + esc(c.email) + '</b> to sign on their phone.' : 'No email is saved for this customer, so text them the signing link.') + '</p>' +
+            '<div class="row">' + (phone ? '<a class="btn' + (emailed ? '' : ' primary') + '" id="ipag-text" href="' + esc(smsHref(c, TEXTS.sign.make(c, j))) + '">Text the link' + (emailed ? ' too' : '') + '</a>' : '') +
+            '<button type="button" class="btn' + (emailed || !phone ? ' primary' : '') + '" id="ipag-done">Done</button></div>');
+          const goJob = () => { closeModal(); location.hash = '#/c/' + c.id + '/j/' + j.id; };
+          $('#ipag-done', m).onclick = goJob;
+          const tx = $('#ipag-text', m);
+          if (tx) tx.addEventListener('click', () => { noteLater(c.id, j.id, 'doc', 'Signing link texted'); setTimeout(goJob, 300); });
+        } catch (err) { toast(err.message, { bad: true }); done(); }
       };
     }
   }
