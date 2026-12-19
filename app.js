@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.6';
+  const APP_VERSION = '1.9.7';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1777,7 +1777,8 @@
     const fmt = (s) => { const d = new Date(String(s).slice(0, 10) + 'T12:00:00'); return isNaN(d) ? '' : d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }); };
     const days = (Array.isArray(j.workDays) ? j.workDays : []).map((d) => d && d.date).filter(Boolean).sort();
     if (days.length) return fmt(days[0]) + (days.length > 1 ? ' through ' + fmt(days[days.length - 1]) : '');
-    return j.jobDate ? fmt(j.jobDate) : '';
+    // Expected start, and the expected completion too when the job runs more than one day.
+    return j.jobDate ? fmt(j.jobDate) + (j.endDate && j.endDate > j.jobDate ? ' through ' + fmt(j.endDate) : '') : '';
   }
   // If the agreement is still waiting for a signature, keep its job date in step with the job.
   function syncSchedule(j) {
