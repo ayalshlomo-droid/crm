@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.6.2';
+  const APP_VERSION = '1.6.3';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -527,6 +527,7 @@
         try {
           const out = await api('saveJob', { job });
           Object.assign(cur, out.job); saveCache(); delete S.activity[c.id];
+          syncSchedule(cur);
           jf.dataset.dirty = '';
           toast('Job saved');
           renderCustomer(c.id, cur.id);
@@ -1586,12 +1587,29 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
+  // The job date for the customer's "thank you" email after signing, like "Monday, January 12, 2027".
+  // Work days first (the real schedule), otherwise the Expected start date.
+  function scheduleText(j) {
+    const fmt = (s) => { const d = new Date(String(s).slice(0, 10) + 'T12:00:00'); return isNaN(d) ? '' : d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }); };
+    const days = (Array.isArray(j.workDays) ? j.workDays : []).map((d) => d && d.date).filter(Boolean).sort();
+    if (days.length) return fmt(days[0]) + (days.length > 1 ? ' through ' + fmt(days[days.length - 1]) : '');
+    return j.jobDate ? fmt(j.jobDate) : '';
+  }
+  // If the agreement is still waiting for a signature, keep its job date in step with the job.
+  function syncSchedule(j) {
+    const r = j && j.agreementId && S.signRecs[j.agreementId];
+    if (!r || r.status !== 'sent') return;
+    const t = scheduleText(j);
+    if ((r.scheduled || '') === t) return;
+    sapi('schedule', { id: r.id, scheduled: t }).then((o) => { if (o && o.agreement) S.signRecs[r.id] = o.agreement; }).catch(() => {});
+  }
+
   // Makes the PDF, gives it to the signing app, and remembers it on the job. kind: 'agreement' | 'report'
   async function createSignDoc(c, j, kind, built) {
     const title = kind === 'report' ? 'Completion Report' : 'Service Agreement';
     const old = kind === 'report' ? j.reportId : j.agreementId;
     if (old && S.signRecs[old] && S.signRecs[old].status === 'sent') { try { await sapi('turnOff', { id: old }); } catch (e) { /* already off */ } }
-    const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
+    const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, scheduled: kind === 'report' ? '' : scheduleText(j), pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
     const ag = r.agreement;
     S.signRecs[ag.id] = ag;
     const upd = { id: j.id, customerId: c.id };
@@ -2058,6 +2076,7 @@
       try {
         const out2 = await api('saveJob', { job: upd });
         Object.assign(j, out2.job); saveCache(); delete S.activity[c.id];
+        syncSchedule(j);
         toast(msg + (moveStage ? ' · job moved to Scheduled' : ''));
         const jf = $('#jform');
         if (moveStage && !(jf && jf.dataset.dirty === '1')) renderCustomer(c.id, j.id); else { drawWorkDays(c, j); loadTimeline(c.id); }
