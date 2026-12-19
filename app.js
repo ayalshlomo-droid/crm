@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.2';
+  const APP_VERSION = '1.9.3';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2550,7 +2550,7 @@
   const INSP_R = ['R-38', 'R-49', 'R-60'];
   const INSP_SERVICES = [
     { id: 'excl', icon: 'paw', name: 'Wildlife exclusion', line: 'We make sure the animal is out, then seal the opening so it can’t come back.',
-      opts: [{ k: 'animal', label: 'Animal', c: ['Raccoon', 'Squirrel', 'Opossum', 'Other'] }, { k: 'method', label: 'Method', c: ['Door + cameras', 'Seal only'] }],
+      opts: [{ k: 'animal', label: 'Animal', c: ['Raccoon', 'Squirrel', 'Opossum', 'Rats/Mice', 'Other'] }, { k: 'method', label: 'Method', c: ['Door + cameras', 'Seal only'] }],
       scope: 'Wildlife exclusion{animal}: install one-way exclusion door(s) and monitor with cameras; once the animal is no longer inside, seal the entry point(s). Attic work begins after the animal is out.',
       scope2: 'Wildlife exclusion{animal}: seal the entry point(s) once the animal is confirmed out.' },
     { id: 'remove', icon: 'remove', name: 'Insulation removal', line: 'Old, dirty or contaminated insulation comes out completely so the attic can be cleaned and re-insulated.',
