@@ -19,7 +19,12 @@
   --orange-ink: #8a3414;
   --orange-soft: #fdeee6;
   --blue-soft: #dbe9f3;
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* iPhone notch / status bar / home bar. Everything that touches a screen edge uses these. */
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --safe-bottom: var(--sab);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; }
@@ -39,7 +44,7 @@ h3 { margin: 0; font-size: 15px; color: var(--navy); }
 .boot { min-height: 100vh; display: flex; align-items: center; justify-content: center; }
 
 /* ---------- top bar ---------- */
-.top { background: var(--navy); color: #fff; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 12px 24px; padding-top: calc(12px + env(safe-area-inset-top, 0px)); position: sticky; top: 0; z-index: 20; }
+.top { background: var(--navy); color: #fff; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 12px calc(24px + var(--sar)) 12px calc(24px + var(--sal)); padding-top: calc(12px + var(--sat)); position: sticky; top: 0; z-index: 20; }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: #fff; margin-right: 8px; }
 .brand-logo { width: 40px; height: 40px; border-radius: 9px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .brand-logo img { width: 36px; }
@@ -154,7 +159,7 @@ label.f { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font
 .x { width: 44px; height: 44px; border-radius: 9px; border: 1px solid var(--line-strong); background: #fff; color: var(--muted); font-size: 20px; }
 
 /* ---------- login ---------- */
-.login { min-height: 100vh; padding-top: calc(24px + env(safe-area-inset-top, 0px)) !important; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.login { min-height: 100vh; min-height: 100dvh; padding-top: calc(24px + var(--sat)) !important; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .login .box { width: 100%; max-width: 380px; background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 28px 24px; text-align: center; }
 .login img { width: 170px; }
 .login h1 { margin: 14px 0 4px; font-size: 22px; }
@@ -288,7 +293,7 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 /* ---------- phone ---------- */
 @media (max-width: 760px) {
   body { font-size: 16px; }
-  .top { padding: 10px 14px; padding-top: calc(10px + env(safe-area-inset-top, 0px)); gap: 10px; }
+  .top { padding: 10px calc(14px + var(--sar)) 10px calc(14px + var(--sal)); padding-top: calc(10px + var(--sat)); gap: 10px; }
   .brand-name { font-size: 16px; }
   .nav { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--line); padding: 6px 8px calc(6px + var(--safe-bottom)); justify-content: space-around; z-index: 30; }
   .nav a { color: var(--navy); flex: 1; text-align: center; padding: 10px 6px; }
@@ -435,9 +440,9 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 @media (max-width: 760px) { .grid > .insp-f { grid-column: 1 / -1; } .insp2 { grid-template-columns: minmax(0, 1fr); } }
 
 /* ================= Inspection mode ================= */
-.ip-top { position: sticky; top: 0; z-index: 20; background: var(--navy); color: #fff; padding: 10px 14px 12px; }
+.ip-top { position: sticky; top: 0; z-index: 20; background: var(--navy); color: #fff; padding: calc(10px + var(--sat)) calc(14px + var(--sar)) 12px calc(14px + var(--sal)); }
 .ip-top-row { display: flex; align-items: center; gap: 8px; max-width: 760px; margin: 0 auto; }
-.ip-back { width: 44px; height: 44px; margin-left: -8px; border: 0; background: transparent; color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 10px; flex-shrink: 0; }
+.ip-back { width: 48px; height: 48px; margin-left: -6px; border: 0; background: transparent; color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 10px; flex-shrink: 0; }
 .ip-titles { flex: 1; min-width: 0; }
 .ip-label { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #b9d9a8; }
 .ip-top h1 { color: #fff; font-size: 20px; line-height: 1.2; }
@@ -496,7 +501,7 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .ip-money b { min-width: 84px; text-align: right; }
 .ip-money.total { border-top: 1px solid #e3e8ec; padding-top: 10px; }
 .ip-money.total b { font-size: 20px; color: var(--navy); }
-.ip-foot { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: #fff; border-top: 1px solid var(--line, #d6dee5); padding: 10px 14px calc(12px + env(safe-area-inset-bottom)); }
+.ip-foot { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: #fff; border-top: 1px solid var(--line, #d6dee5); padding: 10px calc(14px + var(--sar)) calc(12px + var(--sab)) calc(14px + var(--sal)); }
 .ip-foot > * { max-width: 760px; margin-left: auto; margin-right: auto; }
 .ip-next { display: block; width: 100%; height: 54px; border: 0; border-radius: 12px; background: var(--green); color: var(--green-ink); font: inherit; font-size: 17px; font-weight: 800; cursor: pointer; }
 .ip-next:disabled, .ip-foot button:disabled { opacity: .55; }
@@ -544,3 +549,35 @@ label.btn.busy { opacity: .5; pointer-events: none; }
 .ok-text { color: var(--green-text); font-weight: 700; }
 .pv-pay { border: 2px solid var(--navy); border-radius: 10px; padding: 14px; text-align: center; margin: 16px 0; }
 .pv-pay .pv-btn { margin-top: 10px; }
+
+/* ================= iPhone: every button reachable =================
+   - Pop-up windows on a phone fill the screen: the title bar with the X stays at the top (below the
+     notch / status bar) while you scroll, and the Send / Save buttons stay at the bottom (above the home bar).
+   - Nothing is wider than the screen, so nothing is cut off on the right. */
+.modal-wrap { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.modal-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.modal-head .x { flex: none; }
+.btn { max-width: 100%; }
+@media (max-width: 760px) {
+  html, body { overflow-x: hidden; }
+  .modal-wrap { padding: 0; align-items: stretch; height: 100%; height: 100dvh; }
+  .modal { border-radius: 0; min-height: 100%; max-width: none; display: flex; flex-direction: column; overflow-x: hidden; }
+  .modal-head { position: sticky; top: 0; z-index: 5; background: #fff; padding: calc(10px + var(--sat)) calc(14px + var(--sar)) 10px calc(16px + var(--sal)); box-shadow: 0 1px 0 var(--line); border-bottom: 0; }
+  .modal-head .x { width: 48px; height: 48px; font-size: 26px; margin-right: -4px; }
+  .modal-body { flex: 1; overflow-wrap: anywhere; padding: 16px calc(16px + var(--sar)) calc(20px + var(--sab)) calc(16px + var(--sal)); min-width: 0; }
+  /* The last row of buttons in a window's form stays on screen. */
+  .modal-body form > .row:not(:has(~ .row)) {
+    position: sticky; bottom: 0; z-index: 4; background: #fff; margin: 12px -16px calc(-20px - var(--sab)); padding: 10px 16px calc(10px + var(--sab));
+    box-shadow: 0 -1px 0 var(--line);
+  }
+  .modal-body .row > .btn { flex: 1 1 auto; }
+  .btn { white-space: normal; height: auto; min-height: 44px; line-height: 1.2; padding-top: 6px; padding-bottom: 6px; text-align: center; }
+  .btn.link { min-height: 0; padding: 4px; }
+  .x { width: 44px; height: 44px; }
+  .page { padding-left: calc(14px + var(--sal)); padding-right: calc(14px + var(--sar)); }
+  .nav { padding-left: calc(8px + var(--sal)); padding-right: calc(8px + var(--sar)); }
+  .viewer .vimg img { max-height: 60vh; max-height: 60svh; }
+  .linkbox, .paylink input { min-width: 0; width: 100%; }
+  .propview { max-height: none; }
+  img, video, canvas { max-width: 100%; }
+}
