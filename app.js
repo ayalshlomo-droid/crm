@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.7.4';
+  const APP_VERSION = '1.8.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -22,7 +22,7 @@
     user: null, users: [], customers: [], jobs: [],
     loadedAt: 0, activity: {},
     who: localStorage.getItem('crm.who') || 'all',
-    showLost: false, q: '', emails: {}, photos: {}, proposals: {}, settings: null,
+    showLost: false, q: '', emails: {}, photos: {}, proposals: {}, settings: null, fetchedAt: {},
     calMode: localStorage.getItem('crm.calMode') || 'month', calDate: '', calDay: '', calShow: 'both',
   };
   const app = document.getElementById('app');
@@ -120,7 +120,26 @@
       if (out.error === 'not_found') throw new Error('That was deleted or changed by someone else. Refreshing…');
       throw new Error(out.message || out.error || 'Something went wrong.');
     }
+    // When the server wrote a timeline entry, add it here too, so the timeline doesn't have to be reloaded.
+    const cid = data && (data.customerId || (data.job && data.job.customerId));
+    if (out.entry && cid && S.activity[cid] && !S.activity[cid].some((a) => a.id === out.entry.id)) S.activity[cid].unshift(out.entry);
     return out;
+  }
+  // Adds a timeline line once (api() may already have added it).
+  function addEntry(cid, entry) {
+    if (!entry) return;
+    const list = S.activity[cid] = S.activity[cid] || [];
+    if (!list.some((a) => a.id === entry.id)) list.unshift(entry);
+  }
+  // Runs fn on each item, a few at a time (much faster than one by one, without flooding Google).
+  async function pool(items, n, fn) {
+    const out = new Array(items.length); let next = 0;
+    await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } }));
+    return out;
+  }
+  // Adds a timeline note in the background (the screen doesn't wait for it).
+  function noteLater(cid, jobId, type, text) {
+    api('addNote', { customerId: cid, jobId, type, text }).then(() => { if ($('#tl') && location.hash.indexOf('/c/' + cid) >= 0) drawTimeline(cid); }).catch(() => {});
   }
 
   function saveCache() {
@@ -309,8 +328,7 @@
     quietDraw();
     try {
       const out = await api('saveJob', { job: { id: j.id, customerId: j.customerId, stage } });
-      Object.assign(j, out.job); saveCache();
-      delete S.activity[j.customerId];
+      Object.assign(j, out.job); saveCache(); // the timeline line comes back with the answer (see api())
       ensurePhotoLink(j).catch(() => {});
       if (!(opts && opts.quiet)) toast((custById(j.customerId) || {}).name + ' → ' + STAGE_NAME[stage], { undo: () => setStage(jobId, before.stage, { quiet: true }) });
       quietDraw();
@@ -552,7 +570,7 @@
         const btn = $('#jsave'); btn.disabled = true; btn.textContent = 'Saving…';
         try {
           const out = await api('saveJob', { job });
-          Object.assign(cur, out.job); saveCache(); delete S.activity[c.id];
+          Object.assign(cur, out.job); saveCache();
           syncSchedule(cur);
           jf.dataset.dirty = '';
           toast('Job saved');
@@ -580,7 +598,7 @@
       const btn = $('#nsave'); btn.disabled = true; btn.textContent = 'Saving…';
       try {
         const out = await api('addNote', { customerId: c.id, jobId: cur ? cur.id : '', text });
-        (S.activity[c.id] = S.activity[c.id] || []).unshift(out.entry);
+        addEntry(c.id, out.entry);
         nf.text.value = '';
         drawTimeline(c.id);
       } catch (err) { toast(err.message, { bad: true }); }
@@ -623,11 +641,14 @@
     return !f || confirm('You have changes that are not saved. Leave without saving?');
   }
 
+  const FRESH_MS = 120000; // what was loaded in the last 2 minutes is reused when the page redraws
+  const isFresh = (key) => Date.now() - (S.fetchedAt[key] || 0) < FRESH_MS;
   async function loadTimeline(cid) {
     if (S.activity[cid]) drawTimeline(cid);
+    if (S.activity[cid] && isFresh('tl:' + cid)) return;
     try {
       const out = await api('activity', { customerId: cid });
-      S.activity[cid] = out.activity;
+      S.activity[cid] = out.activity; S.fetchedAt['tl:' + cid] = Date.now();
       drawTimeline(cid);
     } catch (err) {
       const tl = $('#tl'); if (tl && !S.activity[cid]) tl.innerHTML = '<div class="err">' + esc(err.message) + '</div>';
@@ -788,9 +809,9 @@
         const out = await api('sendEmail', { customerId: c.id, jobId: job ? job.id : '', to, subject, body: f.body.value, threadId: opts.reply ? opts.reply.id : '' });
         closeModal();
         toast('Email sent to ' + to.join(', '));
-        if (out.entry) { (S.activity[c.id] = S.activity[c.id] || []).unshift(out.entry); drawTimeline(c.id); }
+        if (out.entry) { addEntry(c.id, out.entry); drawTimeline(c.id); }
         delete S.emails[c.id];
-        setTimeout(() => loadEmails(c), 2500); // Gmail needs a moment to show the new message
+        setTimeout(() => loadEmails(c, true), 2500); // Gmail needs a moment to show the new message
         if (f.tpl && f.tpl.value === 'review' && job) await markReviewAsked(job);
         if (opts.onSent) opts.onSent();
       } catch (e2) {
@@ -800,14 +821,15 @@
     });
   }
 
-  async function loadEmails(c) {
+  async function loadEmails(c, force) {
     const box = $('#emails');
     if (!box) return;
     if (!knownEmails(c).length) { box.innerHTML = '<div class="muted small">Add an email address to this customer to see your emails with them here.</div>'; return; }
     if (S.emails[c.id]) drawEmails(c);
+    if (S.emails[c.id] && !force && isFresh('em:' + c.id)) return; // searching Gmail is slow, so it isn't repeated on every redraw
     try {
       const out = await api('emails', { customerId: c.id });
-      S.emails[c.id] = out.threads;
+      S.emails[c.id] = out.threads; S.fetchedAt['em:' + c.id] = Date.now();
       drawEmails(c);
     } catch (err) {
       if ($('#emails') && !S.emails[c.id]) $('#emails').innerHTML = '<div class="err">' + esc(err.message) + '</div>';
@@ -1085,9 +1107,9 @@
     const pid = job.photoJobId;
     let st = S.photos[pid];
     if (st) drawPhotos(c, job);
-    if (!st || (opts && opts.fresh) || Date.now() - st.at > 60000) {
+    if (!st || (opts && opts.fresh) || Date.now() - st.at > FRESH_MS) {
       try {
-        const r = await papi('jobPhotos', { jobId: pid }, 60000);
+        const r = await papi('jobPhotos', { jobId: pid, fresh: !!(opts && opts.fresh) }, 60000);
         S.photos[pid] = { list: r.job.photos || [], token: r.job.shareToken || '', url: r.job.url, at: Date.now(), filter: st ? st.filter : 'all' };
         drawPhotos(c, job);
       } catch (e) {
@@ -1159,10 +1181,10 @@
   let thumbQueue = [], thumbBusy = 0;
   function loadThumbs(ids) {
     ids.forEach((id) => { if (thumbQueue.indexOf(id) < 0) thumbQueue.push(id); });
-    while (thumbBusy < 2 && thumbQueue.length) pumpThumbs();
+    while (thumbBusy < 4 && thumbQueue.length) pumpThumbs(); // small batches, a few at once: the first pictures show sooner
   }
   async function pumpThumbs() {
-    const batch = thumbQueue.splice(0, 12);
+    const batch = thumbQueue.splice(0, 6);
     if (!batch.length) return;
     thumbBusy++;
     try {
@@ -1691,7 +1713,8 @@
   async function createSignDoc(c, j, kind, built, opts) {
     const title = kind === 'report' ? 'Completion Report' : 'Service Agreement';
     const old = kind === 'report' ? j.reportId : j.agreementId;
-    if (old && S.signRecs[old] && S.signRecs[old].status === 'sent') { try { await sapi('turnOff', { id: old }); } catch (e) { /* already off */ } }
+    // The old link is turned off at the same time as the new one is made (turning off a signed one changes nothing).
+    const offP = old && (!S.signRecs[old] || S.signRecs[old].status === 'sent') ? sapi('turnOff', { id: old }).then((o) => { if (o.agreement) S.signRecs[old] = o.agreement; }).catch(() => {}) : Promise.resolve();
     const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, scheduled: kind === 'report' ? '' : scheduleText(j), reviewUrl: (opts && opts.reviewUrl) || '', pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
     const ag = r.agreement;
     S.signRecs[ag.id] = ag;
@@ -1699,6 +1722,7 @@
     upd[kind === 'report' ? 'reportId' : 'agreementId'] = ag.id;
     const out = await api('saveJob', { job: upd, quiet: true });
     Object.assign(j, out.job); saveCache();
+    await offP;
     return ag;
   }
 
@@ -1718,7 +1742,8 @@
 
   async function loadDocs(c, j, force) {
     drawDocs(c, j);
-    const props = api('proposals', { customerId: c.id }).then((r) => { S.proposals[c.id] = r.proposals; }).catch(() => {});
+    const props = S.proposals[c.id] && !force && isFresh('pr:' + c.id) ? Promise.resolve()
+      : api('proposals', { customerId: c.id }).then((r) => { S.proposals[c.id] = r.proposals; S.fetchedAt['pr:' + c.id] = Date.now(); }).catch(() => {});
     await Promise.all([props, syncSigned(force)]);
     if (location.hash.indexOf('/c/' + c.id) >= 0) drawDocs(c, j);
   }
@@ -1776,11 +1801,12 @@
       const o = coList(j).find((x) => x.id === id); if (!o) return;
       if (!confirm('Cancel change order #' + o.no + '? Its signing link will stop working.')) return;
       try {
-        if (S.signRecs[id] && S.signRecs[id].status === 'sent') await sapi('turnOff', { id }).catch(() => {});
-        const out = await api('saveJob', { job: { id: j.id, customerId: c.id, changeOrders: coList(j).filter((x) => x.id !== id) }, quiet: true });
+        const [, out] = await Promise.all([ // turning the link off and saving the job happen at the same time
+          S.signRecs[id] && S.signRecs[id].status === 'sent' ? sapi('turnOff', { id }).then((x) => { if (x.agreement) S.signRecs[id] = x.agreement; }).catch(() => {}) : null,
+          api('saveJob', { job: { id: j.id, customerId: c.id, changeOrders: coList(j).filter((x) => x.id !== id) }, quiet: true }),
+        ]);
         Object.assign(j, out.job); saveCache();
-        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Change order #' + o.no + ' canceled' }).catch(() => {});
-        delete S.activity[c.id];
+        noteLater(c.id, j.id, 'doc', 'Change order #' + o.no + ' canceled');
         toast('Change order #' + o.no + ' canceled');
         renderCustomer(c.id, j.id);
       } catch (e) { toast(e.message, { bad: true }); }
@@ -1803,7 +1829,7 @@
     if (what === 'open') { window.open(signLinkOf(id), '_blank', 'noopener'); return; }
     if (what === 'email') {
       if (!confirm('Email the signing link to ' + c.email + ' again?')) return;
-      try { await sapi('emailLink', { id }); toast('Signing link emailed to ' + c.email); syncSigned(true).then(() => drawDocs(c, j)); } catch (e) { toast(e.message, { bad: true }); }
+      try { const em = await sapi('emailLink', { id }); if (em.agreement) S.signRecs[id] = em.agreement; toast('Signing link emailed to ' + c.email); drawDocs(c, j); } catch (e) { toast(e.message, { bad: true }); }
       return;
     }
     if (kind === 'report') return openReport(c, j, what === 'preview');
@@ -1819,11 +1845,10 @@
       if (id && S.signRecs[id] && S.signRecs[id].status === 'sent' && !confirm('Make a new agreement? The old signing link will stop working.')) return;
       btn.textContent = 'Sending…';
       const ag = await createSignDoc(c, j, 'agreement', built);
-      await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + ')' : '') }).catch(() => {});
-      if (c.email) { await sapi('emailLink', { id: ag.id }); toast('Agreement emailed to ' + c.email); }
+      noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + ')' : ''));
+      if (c.email) { const em = await sapi('emailLink', { id: ag.id }); if (em.agreement) S.signRecs[ag.id] = em.agreement; toast('Agreement emailed to ' + c.email); }
       else toast('Agreement ready — no email saved, so copy the link or tap “Sign on this phone”.');
-      delete S.activity[c.id];
-      await syncSigned(true); drawDocs(c, j); loadTimeline(c.id);
+      drawDocs(c, j); // the new agreement is already known, so there's no need to reload every agreement
     } catch (e) { toast(e.message, { bad: true }); }
     finally { btn.disabled = false; btn.textContent = label; }
   }
@@ -1862,10 +1887,12 @@
       if (f.plink && f.plink.checked) {
         if (preview) link = st.token ? customerUrl(st.token) : 'preview';
         else {
-          if (!st.token) st.token = (await papi('share', { jobId: j.photoJobId })).token;
-          // Show everything (Before, During, After) on the customer's photo page.
+          // Show everything (Before, During, After) on the customer's photo page — at the same time as making the link.
           const hidden = st.list.filter((p) => !p.shown);
-          for (let i = 0; i < hidden.length; i += 4) await Promise.all(hidden.slice(i, i + 4).map((p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })));
+          await Promise.all([
+            st.token ? null : papi('share', { jobId: j.photoJobId }).then((r) => { st.token = r.token; }),
+            pool(hidden, 6, (p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })),
+          ]);
           link = customerUrl(st.token);
         }
       }
@@ -1885,8 +1912,8 @@
         if ($('#ph-body')) drawPhotos(c, j); // the photos now show "Customer sees"
         btn.textContent = 'Sending…';
         const ag = await createSignDoc(c, j, 'report', built, { reviewUrl: askReview ? ((S.settings || {}).reviewRequestUrl || '') : '' });
-        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') + (askReview ? ' · with the Google review link' : ' · no review link') }).catch(() => {});
-        if (askReview && mode === 'now' && !j.reviewAt) { try { const o = await api('saveJob', { job: { id: j.id, customerId: c.id, reviewAt: true }, quiet: true }); Object.assign(j, o.job); saveCache(); } catch (e) { /* not important */ } }
+        noteLater(c.id, j.id, 'doc', 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') + (askReview ? ' · with the Google review link' : ' · no review link'));
+        if (askReview && mode === 'now' && !j.reviewAt) api('saveJob', { job: { id: j.id, customerId: c.id, reviewAt: true }, quiet: true }).then((o) => { Object.assign(j, o.job); saveCache(); }).catch(() => {});
         // The CRM sends this email itself, so the photo link is a real "click here" link (links inside the PDF can't be tapped on the signing page).
         if (mode === 'email') {
           const sr = await api('sendReport', { customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '', askReview });
@@ -1895,8 +1922,7 @@
         }
         closeModal();
         if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
-        delete S.activity[c.id];
-        await syncSigned(true); drawDocs(c, j); loadTimeline(c.id);
+        drawDocs(c, j); loadTimeline(c.id);
       } catch (e) { $('#rerr', m).textContent = e.message; }
       finally { if (document.body.contains(btn)) { $$('button', f).forEach((b) => { b.disabled = false; }); btn.textContent = label; } }
     };
@@ -1943,27 +1969,29 @@
         const built = await buildChangeOrder(c, j, co);
         if (mode === 'preview') { openPdf(built.bytes, 'Change Order ' + no + ' - ' + c.name + '.pdf'); return; }
         btn.textContent = 'Sending…';
+        // The photo link is prepared at the same time as the change order is made.
+        const photoP = mode === 'email' && f.plink && f.plink.checked && st ? (async () => {
+          const hidden = st.list.filter((p) => !p.shown);
+          await Promise.all([
+            st.token ? null : papi('share', { jobId: j.photoJobId }).then((x) => { st.token = x.token; }),
+            pool(hidden, 6, (p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })),
+          ]);
+          if ($('#ph-body')) drawPhotos(c, j);
+          return customerUrl(st.token);
+        })() : Promise.resolve('');
+        photoP.catch(() => {}); // a problem here is reported below, when the email needs the link
         const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title: 'Change Order #' + no, scheduled: '', pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
         const ag = r.agreement; S.signRecs[ag.id] = ag;
         const list = coList(j).concat([{ id: ag.id, no, found: co.found, work: co.work, price: co.price, createdAt: new Date().toISOString(), by: S.user.id, signedAt: '', signedName: '' }]);
         const out = await api('saveJob', { job: { id: j.id, customerId: c.id, changeOrders: list }, quiet: true });
         Object.assign(j, out.job); saveCache();
-        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Change order #' + no + ' (' + plusMoney(co.price) + ') sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') }).catch(() => {});
+        noteLater(c.id, j.id, 'doc', 'Change order #' + no + ' (' + plusMoney(co.price) + ') sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)'));
         if (mode === 'email') {
-          let link = '';
-          if (f.plink && f.plink.checked && st) {
-            if (!st.token) st.token = (await papi('share', { jobId: j.photoJobId })).token;
-            const hidden = st.list.filter((p) => !p.shown);
-            for (let i = 0; i < hidden.length; i += 4) await Promise.all(hidden.slice(i, i + 4).map((p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })));
-            link = customerUrl(st.token);
-            if ($('#ph-body')) drawPhotos(c, j);
-          }
-          await api('sendChangeOrder', { customerId: c.id, jobId: j.id, coId: ag.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: link });
+          await api('sendChangeOrder', { customerId: c.id, jobId: j.id, coId: ag.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: await photoP });
           toast('Change order #' + no + ' emailed to ' + c.email);
         }
         closeModal();
         if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
-        delete S.activity[c.id];
         renderCustomer(c.id, j.id);
       } catch (e) { err.textContent = e.message; }
       finally { if (document.body.contains(btn)) { $$('button', f).forEach((b) => { b.disabled = false; }); btn.textContent = label; } }
@@ -2113,31 +2141,28 @@
         btn.textContent = 'Saving the job…';
         const js = await api('saveJob', { job: { id: j.id, customerId: c.id, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value }, quiet: true });
         Object.assign(j, js.job);
-        let agreementId, signLink = '';
-        if (f.sign.checked) {
-          btn.textContent = 'Making the agreement…';
-          await syncSigned(true);
-          const ag = await createSignDoc(c, j, 'agreement', await buildAgreement(c, j));
-          agreementId = ag.id; signLink = signLinkOf(ag.id);
-        }
-        let photos = [], photosLink = '';
-        if (withPhotos()) {
-          btn.textContent = 'Adding the photos…';
+        // The agreement and the photos are prepared at the same time (each used to wait for the one before it).
+        btn.textContent = 'Preparing…';
+        const agP = f.sign.checked ? buildAgreement(c, j).then((built) => createSignDoc(c, j, 'agreement', built)) : Promise.resolve(null);
+        const phP = withPhotos() ? (async () => {
           const ps = S.photos[j.photoJobId];
-          if (!ps.token) ps.token = (await papi('share', { jobId: j.photoJobId })).token;
-          photosLink = customerUrl(ps.token);
           // The customer's photo page shows only photos marked "Customer sees", so the inspection photos get marked.
           const hidden = inspPics.filter((p) => !p.shown);
-          for (let i = 0; i < hidden.length; i += 4) {
-            await Promise.all(hidden.slice(i, i + 4).map((p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })));
-          }
-          for (const p of inspPics.slice(0, 6)) photos.push(await shrinkJpeg((await papi('image', { id: p.id }, 90000)).image, 640));
-        }
+          const [, , pics] = await Promise.all([
+            ps.token ? null : papi('share', { jobId: j.photoJobId }).then((r) => { ps.token = r.token; }),
+            pool(hidden, 6, (p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })),
+            pool(inspPics.slice(0, 6), 6, async (p) => shrinkJpeg((await papi('image', { id: p.id }, 90000)).image, 640)),
+          ]);
+          return { link: customerUrl(ps.token), pics };
+        })() : Promise.resolve(null);
+        const [ag, ph] = await Promise.all([agP, phP]);
+        const agreementId = ag ? ag.id : undefined, signLink = ag ? signLinkOf(ag.id) : '';
+        const photos = ph ? ph.pics : [], photosLink = ph ? ph.link : '';
         btn.textContent = 'Sending…';
         const out = await api('sendProposal', { customerId: c.id, jobId: j.id, to, subject: f.subject.value, title: f.title.value, body: f.body.value, financing: f.fin.checked, signLink, agreementId, photos, photosLink });
         Object.assign(j, out.job); saveCache();
         (S.proposals[c.id] = S.proposals[c.id] || []).unshift(out.proposal);
-        delete S.activity[c.id];
+        delete S.activity[c.id]; // sending can add more than one timeline line, so the timeline reloads
         clearTimeout(dt); f.dataset.sent = '1'; // a draft save still waiting must not bring the draft back
         localStorage.removeItem(draftKey); f.dataset.dirty = '';
         toast('Proposal sent to ' + to.join(', '));
@@ -2279,7 +2304,7 @@
       $$('button', box).forEach((b) => { b.disabled = true; });
       try {
         const out2 = await api('saveJob', { job: upd });
-        Object.assign(j, out2.job); saveCache(); delete S.activity[c.id];
+        Object.assign(j, out2.job); saveCache();
         syncSchedule(j);
         toast(msg + (moveStage ? ' · job moved to Scheduled' : ''));
         const jf = $('#jform');
@@ -2335,7 +2360,7 @@
       const tpl = f.tpl.value, body = f.body.value;
       setTimeout(closeModal, 300);
       api('addNote', { customerId: c.id, jobId: j ? j.id : '', type: 'text', text: 'Text to ' + prettyPhone(firstPhone(c.phone) || c.phone) + ' (opened in the texting app):\n' + body })
-        .then((out) => { (S.activity[c.id] = S.activity[c.id] || []).unshift(out.entry); if ($('#tl')) drawTimeline(c.id); }).catch(() => {});
+        .then((out) => { addEntry(c.id, out.entry); if ($('#tl')) drawTimeline(c.id); }).catch(() => {});
       if (tpl === 'review' && j) markReviewAsked(j).then(() => { if ($('#docs-body')) drawDocs(c, j); });
       const onBoard = !!$('#todo');
       const after = () => setTimeout(() => { if (onBoard && $('#todo') && !$('.modal-wrap')) render(); }, 400);
@@ -2356,7 +2381,8 @@
       const b = $('#treply'); if (b) b.onclick = () => openTexter(c, jobsOf(c.id).slice(-1)[0]);
     };
     if (S.texts[c.id]) draw(S.texts[c.id]);
-    try { const r = await api('texts', { customerId: c.id }); S.texts[c.id] = r.texts; draw(r.texts); } catch (e) { /* texts are optional */ }
+    if (S.texts[c.id] && isFresh('tx:' + c.id)) return;
+    try { const r = await api('texts', { customerId: c.id }); S.texts[c.id] = r.texts; S.fetchedAt['tx:' + c.id] = Date.now(); draw(r.texts); } catch (e) { /* texts are optional */ }
   }
 
   /* follow-ups: what needs doing, worked out from the jobs (nothing is sent by itself) */
