@@ -413,3 +413,8 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .co-note { font-size: 14px; color: var(--muted, #55636f); background: #f3f8f0; border: 1px solid #cfe6c5; border-radius: 8px; padding: 8px 12px; }
 .co-note b { color: var(--text, #14212b); }
 .warn-text { color: #a15c00; }
+
+/* Completion report: ask for a Google review? */
+.askrev { border: 1px solid #dde3e8; border-radius: 10px; padding: 10px 14px 12px; margin: 14px 0 0; display: grid; gap: 6px; }
+.askrev legend { font-weight: 700; color: var(--navy, #003e60); padding: 0 6px; }
+.askrev.need { border-color: #c0392b; background: #fdf3f2; }

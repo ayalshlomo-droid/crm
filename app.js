@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.7.0';
+  const APP_VERSION = '1.7.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1669,11 +1669,11 @@
   }
 
   // Makes the PDF, gives it to the signing app, and remembers it on the job. kind: 'agreement' | 'report'
-  async function createSignDoc(c, j, kind, built) {
+  async function createSignDoc(c, j, kind, built, opts) {
     const title = kind === 'report' ? 'Completion Report' : 'Service Agreement';
     const old = kind === 'report' ? j.reportId : j.agreementId;
     if (old && S.signRecs[old] && S.signRecs[old].status === 'sent') { try { await sapi('turnOff', { id: old }); } catch (e) { /* already off */ } }
-    const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, scheduled: kind === 'report' ? '' : scheduleText(j), pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
+    const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, scheduled: kind === 'report' ? '' : scheduleText(j), reviewUrl: (opts && opts.reviewUrl) || '', pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
     const ag = r.agreement;
     S.signRecs[ag.id] = ag;
     const upd = { id: j.id, customerId: c.id };
@@ -1828,6 +1828,10 @@
       (coList(j).some((o) => o.signedAt) ? '<p class="small" style="margin:8px 0 0">Includes ' + coList(j).filter((o) => o.signedAt).map((o) => 'change order #' + o.no + ' (' + esc(plusMoney(o.price)) + ')').join(', ') + ' — listed in the report.</p>' : '') +
       (coList(j).some((o) => !o.signedAt) ? '<p class="small warn-text" style="margin:8px 0 0">' + coList(j).filter((o) => !o.signedAt).map((o) => 'Change order #' + o.no).join(', ') + ' is not signed yet, so it is not in the total.</p>' : '') +
       '<p class="muted small">Prices come from the job. Change them on the job card if needed.</p>' +
+      '<fieldset class="askrev" id="askrev"><legend>Ask the customer for a Google review?</legend>' +
+        '<label class="check"><input type="radio" name="rev" value="yes"><span>Yes — add the review link</span></label>' +
+        '<label class="check"><input type="radio" name="rev" value="no"><span>No — leave it out</span></label>' +
+        '<div class="muted small">Goes in the report email and in the email with their signed copy.</div></fieldset>' +
       '<p class="err" id="rerr"></p>' +
       '<div class="row"><button type="button" class="btn" id="rprev">Preview PDF</button><span class="spacer"></span>' +
       '<button type="button" class="btn" id="rnow">Sign now on this phone</button>' + (c.email ? '<button type="button" class="btn primary" id="rmail">Email to ' + esc(c.email) + '</button>' : '') + '</div></form>';
@@ -1852,17 +1856,21 @@
     let reportLink = '';
     const run = async (btn, mode) => {
       $('#rerr', m).textContent = '';
+      const rv = ($('input[name=rev]:checked', f) || {}).value;
+      if (mode !== 'preview' && !rv) { $('#rerr', m).textContent = 'Choose Yes or No for the Google review link first.'; $('#askrev', m).classList.add('need'); return; }
+      const askReview = rv === 'yes';
       const label = btn.textContent; $$('button', f).forEach((b) => { b.disabled = true; }); btn.textContent = 'Making the PDF…';
       try {
         const built = await build(mode === 'preview');
         if (mode === 'preview') { openPdf(built.bytes, 'Completion Report - ' + c.name + '.pdf'); return; }
         if ($('#ph-body')) drawPhotos(c, j); // the photos now show "Customer sees"
         btn.textContent = 'Sending…';
-        const ag = await createSignDoc(c, j, 'report', built);
-        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') }).catch(() => {});
+        const ag = await createSignDoc(c, j, 'report', built, { reviewUrl: askReview ? ((S.settings || {}).reviewRequestUrl || '') : '' });
+        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') + (askReview ? ' · with the Google review link' : ' · no review link') }).catch(() => {});
+        if (askReview && mode === 'now' && !j.reviewAt) { try { const o = await api('saveJob', { job: { id: j.id, customerId: c.id, reviewAt: true }, quiet: true }); Object.assign(j, o.job); saveCache(); } catch (e) { /* not important */ } }
         // The CRM sends this email itself, so the photo link is a real "click here" link (links inside the PDF can't be tapped on the signing page).
         if (mode === 'email') {
-          const sr = await api('sendReport', { customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '' });
+          const sr = await api('sendReport', { customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '', askReview });
           if (sr.job) { Object.assign(j, sr.job); saveCache(); } // the email also asks for a review
           toast('Completion report emailed to ' + c.email);
         }
