@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.0.3';
+  const APP_VERSION = '2.0.4';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1259,6 +1259,53 @@
     loadThumbs(shown.slice(0, 200).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
   }
 
+  // Pick photos already in the customer's photo folder (taken in the photo app). They never touch the phone's camera roll.
+  // Resolves with the picked photos (in the folder's order), or null when the window is closed.
+  function pickJobPhotos(j, o) {
+    o = o || {};
+    return new Promise((resolve) => {
+      const m = openModal(o.title || 'Choose from this job’s photos',
+        '<p class="muted small" style="margin:0 0 10px">' + (o.note || 'These are in the customer’s photo folder (from the photo app). Nothing is saved to this phone.') + '</p>' +
+        '<div id="jp-body"><div class="muted small">Loading the photos…</div></div>' +
+        '<form id="jpform"><div class="row"><button class="btn primary" id="jp-ok" disabled>Attach</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+      let done = false, list = [];
+      const sel = new Set(o.pre || []);
+      const ob = new MutationObserver(() => { if (!document.body.contains(m)) finish(null); });
+      const finish = (v) => { if (done) return; done = true; ob.disconnect(); resolve(v); };
+      ob.observe(document.body, { childList: true });
+      const okBtn = $('#jp-ok', m);
+      const label = () => {
+        const n = list.filter((p) => sel.has(p.id)).length;
+        okBtn.textContent = o.okText ? o.okText(n) : (n ? 'Attach ' + n + ' photo' + (n === 1 ? '' : 's') : 'Pick photos above');
+        okBtn.disabled = !list.length || (!n && !o.allowNone);
+      };
+      $('#jpform', m).onsubmit = (e) => { e.preventDefault(); const out = list.filter((p) => sel.has(p.id)); finish(out); closeModal(); };
+      (async () => {
+        const body = $('#jp-body', m);
+        try {
+          const pid = j.photoJobId || await ensurePhotoLink(j, true);
+          if (!pid) throw new Error('This customer doesn’t have a photo folder yet.');
+          const r = await papi('jobPhotos', { jobId: pid, fresh: true }, 60000);
+          const old = S.photos[pid];
+          S.photos[pid] = { list: r.job.photos || [], token: r.job.shareToken || '', url: r.job.url, at: Date.now(), filter: old ? old.filter : 'all' };
+          list = S.photos[pid].list.filter((p) => !p.isVideo);
+          if (!document.body.contains(body)) return;
+          if (!list.length) { body.innerHTML = '<div class="muted">No photos in this customer’s folder yet. Photos taken in the photo app show here once they finish uploading.</div>'; label(); return; }
+          body.innerHTML = '<div class="small muted" style="margin-bottom:8px">' + list.length + ' photo' + (list.length === 1 ? '' : 's') + ' · tap to pick</div><div class="ph-grid jp-grid">' + list.slice(0, 300).map((p) =>
+            '<button type="button" class="ph-tile jp" data-jp="' + esc(p.id) + '" aria-pressed="' + sel.has(p.id) + '" aria-label="' + esc('Photo ' + p.date + ' ' + p.time + (p.note ? ' ' + p.note : '')) + '">' +
+            '<img alt="" data-tid="' + esc(p.id) + '"' + (thumbsCache.get(p.id) ? ' src="' + thumbsCache.get(p.id) + '"' : '') + '>' +
+            '<span class="jp-check" aria-hidden="true">✓</span>' + (p.shown ? '<span class="eye">Customer sees</span>' : '') + '</button>').join('') + '</div>';
+          $$('[data-jp]', body).forEach((t) => { t.onclick = () => { const id = t.dataset.jp; if (sel.has(id)) sel.delete(id); else sel.add(id); t.setAttribute('aria-pressed', sel.has(id)); label(); }; });
+          loadThumbs(list.slice(0, 300).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
+          label();
+        } catch (e) {
+          if (!document.body.contains(body)) return;
+          body.innerHTML = '<div class="err">' + esc(e.code === 'network' || /No connection|signal|Failed to fetch/i.test(e.message || '') ? 'No signal right now. The photos from the photo app show here when you’re back online.' : e.message) + '</div>';
+        }
+      })();
+    });
+  }
+
   let thumbQueue = [], thumbBusy = 0;
   function loadThumbs(ids) {
     ids.forEach((id) => { if (thumbQueue.indexOf(id) < 0) thumbQueue.push(id); });
@@ -2146,7 +2193,8 @@
         '<label class="check"><input type="checkbox" name="paynow"' + (draft.paynow ? ' checked' : '') + '><span>Add the <b>Pay now</b> button for the deposit (card, Zelle or check)</span></label>' +
         '<label class="check"><input type="checkbox" name="payafter"' + (draft.payafter === false ? '' : ' checked') + '><span>Show <b>Pay Now</b> after they sign the agreement<br><span class="muted small">On the thank-you page right after they submit</span></span></label>' +
         '<label class="check"><input type="checkbox" name="fin"' + (draft.fin === false ? '' : ' checked') + '><span>Include the financing link</span></label>' +
-        '<label class="check" id="pphotos-row" hidden><input type="checkbox" name="photos"' + (draft.photos === false ? '' : ' checked') + '><span id="pphotos-lbl">Include the inspection photos</span></label>' +
+        '<div id="pphotos-row" hidden><label class="check"><input type="checkbox" name="photos"' + (draft.photos === false ? '' : ' checked') + '><span id="pphotos-lbl">Include the inspection photos</span></label>' +
+          '<button type="button" class="btn small" id="pphotos-pick" style="margin:4px 0 0 30px">Choose photos</button></div>' +
         '<div class="row"><button type="button" class="btn" id="pagree">Preview agreement</button><span class="spacer"></span><button class="btn primary" id="psend">Send proposal</button></div>' +
         '<p class="err" id="perr"></p><p class="muted small" id="pdraft"></p>' +
       '</aside>' +
@@ -2162,8 +2210,12 @@
     app.innerHTML = shell('customers', html);
     bindShell();
     const f = $('#pform');
-    let inspPics = []; // this customer's Before photos (taken at the inspection)
+    let allPics = [], inspPics = []; // all of this job's photos / the ones going in this proposal
     const withPhotos = () => f.photos.checked && inspPics.length > 0;
+    const photosLabel = () => {
+      const l = $('#pphotos-lbl'); if (!l) return;
+      l.innerHTML = inspPics.length ? 'Include <b>' + inspPics.length + ' photo' + (inspPics.length === 1 ? '' : 's') + '</b> <span class="muted small">— the customer can see them on their photo link</span>' : 'No photos chosen';
+    };
     const foot = () => {
       const pr = Number(String(f.price.value).replace(/[$,\s]/g, '')) || 0, dp = Number(String(f.deposit.value).replace(/[$,\s]/g, '')) || 0;
       $('#pfoot').innerHTML = '<span class="pv-tag">Added automatically</span>' +
@@ -2193,17 +2245,37 @@
           const r = await papi('jobPhotos', { jobId: j.photoJobId }, 60000);
           ps = S.photos[j.photoJobId] = { list: r.job.photos || [], token: r.job.shareToken || '', url: r.job.url, at: Date.now(), filter: ps ? ps.filter : 'all' };
         }
-        inspPics = ps.list.filter((p) => !p.isVideo && p.stage === 'before');
-        if (!inspPics.length || !$('#pphotos-row')) return;
+        allPics = ps.list.filter((p) => !p.isVideo);
+        // Which photos: the ones you chose here before, else the ones attached to findings at the inspection
+        // (picked from the photo app, or taken in Inspection mode), else all the Before photos.
+        const have = new Set(allPics.map((p) => p.id));
+        const insp = j.inspection && typeof j.inspection === 'object' ? j.inspection : {};
+        const picked = new Set([].concat.apply([], Object.values(insp.picked || {})).filter((id) => have.has(id)));
+        const labels = new Set(inspLists(true).findings.map((x) => x.label).concat(INSP_FINDINGS.map((x) => x.label), INSP_NOTES.map((x) => x.label)));
+        const fromInsp = allPics.filter((p) => picked.has(p.id) || (p.stage === 'before' && p.note && labels.has(p.note)));
+        if (Array.isArray(draft.photoIds)) { const ids = new Set(draft.photoIds); inspPics = allPics.filter((p) => ids.has(p.id)); }
+        else inspPics = fromInsp.length ? fromInsp : allPics.filter((p) => p.stage === 'before');
+        if (!allPics.length || !$('#pphotos-row')) return;
         $('#pphotos-row').hidden = false;
-        $('#pphotos-lbl').textContent = 'Include the ' + inspPics.length + ' inspection photo' + (inspPics.length === 1 ? '' : 's') + ' (with a link to all of them)';
+        photosLabel();
         foot();
         loadThumbs(inspPics.slice(0, 6).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
       } catch (e) { /* photos are optional — the proposal still works */ }
     })();
-    const saveDraft = () => {
+    $('#pphotos-pick').onclick = async () => {
+      const got = await pickJobPhotos(j, { title: 'Photos for this proposal', pre: inspPics.map((p) => p.id), allowNone: true,
+        note: 'Tick the photos that show what you found. They go in the email (the first 6) and the customer can see them on their photo link. Photos you don’t tick stay private.',
+        okText: (n) => n ? 'Use these ' + n + ' photo' + (n === 1 ? '' : 's') : 'Send without photos' });
+      if (!got) return;
+      inspPics = got; f.photos.checked = got.length > 0; photosLabel(); foot(); saveDraft(true);
+      loadThumbs(inspPics.slice(0, 6).map((p) => p.id).filter((id) => !thumbsCache.has(id)));
+    };
+    let picksChanged = false;
+    const saveDraft = (picks) => {
       if (f.dataset.sent === '1') return;
+      if (picks === true) picksChanged = true;
       const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked, photos: f.photos.checked, paynow: f.paynow.checked, payafter: f.payafter.checked };
+      if (picksChanged || Array.isArray(draft.photoIds)) d.photoIds = inspPics.map((p) => p.id);
       try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
     };
     let dt; f.addEventListener('input', (e) => { f.dataset.dirty = '1'; if (e.target === f.price || e.target === f.deposit) foot(); clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
@@ -2972,7 +3044,7 @@
     const prev = j.inspection && typeof j.inspection === 'object' ? j.inspection : {};
     return { jobId: j.id, customerId: j.customerId, step: 1, found: prev.found || {}, notes: prev.notes || {}, on: prev.on || {}, sel: prev.sel || {},
       sqft: prev.sqft || '', custom: prev.custom || [], scope: j.scope || '', scopeEdited: !!j.scope, genScope: '', price: j.price ? String(j.price) : '',
-      pct: prev.pct != null ? String(prev.pct) : '10', priv: '', photos: prev.photos || {}, jobDate: j.jobDate || '', endDate: j.endDate || '', startedAt: Date.now() };
+      pct: prev.pct != null ? String(prev.pct) : '10', priv: '', photos: prev.photos || {}, picked: prev.picked || {}, jobDate: j.jobDate || '', endDate: j.endDate || '', startedAt: Date.now() };
   }
   const saveDraft = (d) => { try { localStorage.setItem(draftKey(d.jobId), JSON.stringify(d)); } catch (e) { /* phone storage full */ } };
   const numOf = (v) => Number(String(v == null ? '' : v).replace(/[^0-9.]/g, '')) || 0;
@@ -3052,12 +3124,13 @@
     if (d.step === 1) {
       const findRow = (f, kind) => {
         const on = kind === 'note' ? !!d.notes[f.id] : !!d.found[f.id];
-        const n = d.photos[f.id] || 0;
+        const n = (d.photos[f.id] || 0) + ((d.picked || {})[f.id] || []).length;
         return '<div class="ip-find' + (on ? ' on' : '') + '">' +
           '<button type="button" class="ip-find-main" data-' + kind + '="' + esc(f.id) + '" aria-pressed="' + on + '"><span class="ip-box">' + (on ? CHECK_ICON : '') + '</span>' +
             (f.pic ? picHtml(f, 40) : '') + '<span class="ip-find-txt">' + esc(f.label) + (n ? '<span class="ip-photos">' + n + ' photo' + (n > 1 ? 's' : '') + '</span>' : '') + '</span></button>' +
           // No "capture": the phone asks Camera or Photos each time, and several photos can be picked at once.
-          '<label class="ip-cam" aria-label="Add photos: ' + esc(f.label) + '">' + CAM_ICON + '<input type="file" accept="image/*" multiple data-photo="' + esc(f.id) + '" data-label="' + esc(f.label) + '" hidden></label>' +
+          '<button type="button" class="ip-cam" data-cam="' + esc(f.id) + '" aria-label="Add photos: ' + esc(f.label) + '">' + CAM_ICON + '</button>' +
+          '<input type="file" accept="image/*" multiple data-photo="' + esc(f.id) + '" data-label="' + esc(f.label) + '" hidden>' +
         '</div>';
       };
       body = '<p class="ip-intro">Tap what you see. The matching services get checked for you on the next screen. Photos are saved as <b>Before</b> photos.</p>' +
@@ -3122,6 +3195,28 @@
     if (d.step === 1) {
       $$('[data-find]').forEach((b) => { b.onclick = () => set((x) => { const id = b.dataset.find; const f = INSP_FINDINGS.find((y) => y.id === id); x.found[id] = !x.found[id]; if (x.found[id] && f) f.s.forEach((s) => { x.on[s] = true; }); }); });
       $$('[data-note]').forEach((b) => { b.onclick = () => set((x) => { x.notes[b.dataset.note] = !x.notes[b.dataset.note]; }); });
+      // Marks the finding (or note) as found once it has a photo.
+      const markFound = (x, id) => { if (INSP_NOTES.some((n) => n.id === id)) x.notes[id] = true; else if (!x.found[id]) { x.found[id] = true; const fd = INSP_FINDINGS.find((y) => y.id === id); if (fd) fd.s.forEach((s) => { x.on[s] = true; }); } };
+      // The camera icon: take a photo / pick from this phone, or pick photos already taken in the photo app.
+      $$('[data-cam]').forEach((b) => {
+        b.onclick = () => {
+          const id = b.dataset.cam, inp = $('input[data-photo="' + id + '"]'), label = inp.dataset.label;
+          const have = ((loadDraft(j).picked || {})[id] || []).length;
+          const m = openModal('Photos: ' + label, '<div class="ip-choose">' +
+            '<button type="button" class="ip-ch" id="ipc-phone">' + CAM_ICON + '<span><b>Take a photo or choose from this phone</b><span>Camera or camera roll</span></span></button>' +
+            '<button type="button" class="ip-ch" id="ipc-job"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"/></svg><span><b>From this job’s photos</b><span>Taken in the photo app — not on your phone' + (have ? ' · ' + have + ' picked' : '') + '</span></span></button></div>');
+          $('#ipc-phone', m).onclick = () => { closeModal(); inp.click(); };
+          $('#ipc-job', m).onclick = async () => {
+            closeModal();
+            const pre = (loadDraft(j).picked || {})[id] || [];
+            const got = await pickJobPhotos(j, { title: 'Photos for: ' + label, pre, allowNone: pre.length > 0,
+              okText: (n) => n ? 'Attach ' + n + ' photo' + (n === 1 ? '' : 's') : (pre.length ? 'Remove the picked photos' : 'Pick photos above') });
+            if (!got) return;
+            set((x) => { x.picked = x.picked || {}; x.picked[id] = got.map((p) => p.id); if (got.length) markFound(x, id); });
+            toast(got.length ? got.length + ' photo' + (got.length === 1 ? '' : 's') + ' attached' : 'Picked photos removed');
+          };
+        };
+      });
       $$('input[data-photo]').forEach((inp) => {
         inp.onchange = async () => {
           const files = Array.from(inp.files || []); inp.value = '';
@@ -3132,7 +3227,7 @@
               const blob = await canvasToBlob(big, 'image/jpeg', 0.8); const pv = await makePreviews(big); big.width = big.height = 0;
               await enqueue({ id: 'ip' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), kind: 'photo', jobId: j.id, note: inp.dataset.label, takenAt: Date.now(),
                 data: await blobToBase64(blob), thumb: await blobToBase64(pv.thumb), view: await blobToBase64(pv.view) });
-              set((x) => { x.photos[inp.dataset.photo] = (x.photos[inp.dataset.photo] || 0) + 1; if (INSP_NOTES.some((n) => n.id === inp.dataset.photo)) x.notes[inp.dataset.photo] = true; else if (!x.found[inp.dataset.photo]) { x.found[inp.dataset.photo] = true; const fd = INSP_FINDINGS.find((y) => y.id === inp.dataset.photo); if (fd) fd.s.forEach((s) => { x.on[s] = true; }); } });
+              set((x) => { x.photos[inp.dataset.photo] = (x.photos[inp.dataset.photo] || 0) + 1; markFound(x, inp.dataset.photo); });
               toast(S.net.online ? 'Photo saved' : 'Photo saved on the phone — it uploads when there’s signal');
             } catch (e) { toast('That photo could not be read: ' + e.message, { bad: true }); }
           }
@@ -3202,7 +3297,7 @@
           (noted.length ? '\nNoted conditions (not in scope): ' + noted.join(', ') : '') + (p ? '\nPrice: ' + money(p) + ' (deposit ' + money(dep) + ')' : '') +
           (d.jobDate ? '\nExpected: ' + fmtDate(d.jobDate) + (d.endDate && d.endDate !== d.jobDate ? ' – ' + fmtDate(d.endDate) : '') : '') + (d.priv.trim() ? '\nPrivate note: ' + d.priv.trim() : '');
         return { customerId: c.id, jobId: j.id, clientId: 'ins' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
-          inspection: { found: d.found, notes: d.notes, on: d.on, sel: d.sel, sqft: d.sqft, custom: d.custom, pct: numOf(d.pct), photos: d.photos },
+          inspection: { found: d.found, notes: d.notes, on: d.on, sel: d.sel, sqft: d.sqft, custom: d.custom, pct: numOf(d.pct), photos: d.photos, picked: d.picked || {} },
           scope: d.scope, price: p ? String(p) : '', deposit: p ? String(dep) : '', jobDate: d.jobDate || '', endDate: d.endDate || '', summary };
       };
       // Save: straight away when there's signal, otherwise it waits on the phone and goes up later.

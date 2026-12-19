@@ -581,3 +581,20 @@ label.btn.busy { opacity: .5; pointer-events: none; }
   .propview { max-height: none; }
   img, video, canvas { max-width: 100%; }
 }
+
+/* ================= Photos from the photo app (job folder) ================= */
+button.ip-cam { border: 0; border-left: 1px solid #e3e8ec; background: transparent; padding: 0; font: inherit; border-radius: 0 14px 14px 0; }
+.ip-choose { display: flex; flex-direction: column; gap: 10px; }
+.ip-ch { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 70px; text-align: left; padding: 12px 16px; border: 2px solid var(--line-strong); border-radius: 14px; background: #fff; color: var(--navy); font: inherit; cursor: pointer; }
+.ip-ch > svg { flex: none; }
+.ip-ch > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ip-ch b { font-size: 16px; }
+.ip-ch span span { font-size: 14px; color: var(--muted); }
+.ip-ch:active { background: #f2f6f9; }
+.jp-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.ph-tile.jp { cursor: pointer; }
+.ph-tile.jp .jp-check { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.25); color: transparent; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 16px; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+.ph-tile.jp[aria-pressed="true"] { outline: 4px solid var(--green); outline-offset: -4px; }
+.ph-tile.jp[aria-pressed="true"] .jp-check { background: var(--green); color: var(--green-ink); }
+.ph-tile.jp[aria-pressed="true"] img { opacity: .85; }
+@media (max-width: 760px) { .jp-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
