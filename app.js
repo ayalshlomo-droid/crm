@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.8.0';
+  const APP_VERSION = '1.9.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -111,7 +111,7 @@
     try {
       res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body, redirect: 'follow' });
     } catch (e) {
-      throw new Error('No connection. Check the signal and try again.');
+      throw Object.assign(new Error('No connection. Check the signal and try again.'), { code: 'network' });
     }
     let out;
     try { out = await res.json(); } catch (e) { throw new Error('Google did not answer properly. Try again.'); }
@@ -161,7 +161,7 @@
   }
   function isEditing() { // don't re-draw under someone's fingers
     const a = document.activeElement;
-    return !!(a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) || !!$('form[data-dirty="1"]');
+    return !!(a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) || !!$('form[data-dirty="1"]') || (!!S.inspecting && /^#\/inspect\//.test(location.hash));
   }
   function logout(silent) {
     S.pin = ''; S.user = null;
@@ -178,6 +178,7 @@
         '<a href="#/board" class="' + (active === 'board' ? 'on' : '') + '">Board</a>' +
         '<a href="#/calendar" class="' + (active === 'calendar' ? 'on' : '') + '">Calendar</a>' +
         '<a href="#/customers" class="' + (active === 'customers' ? 'on' : '') + '">Customers</a>' +
+        '<a href="#/inspect">Inspect</a>' +
         '<a href="#/new" class="' + (active === 'new' ? 'on' : '') + '">+ New</a>' +
       '</nav>' +
       '<div class="top-right">' +
@@ -509,6 +510,7 @@
           (phone ? '<a class="btn" href="' + esc(telUrl(phone)) + '">Call</a><button type="button" class="btn" id="ctext">Text</button>' : '') +
           '<button type="button" class="btn" id="cemail">Email</button>' +
           '<button type="button" class="btn primary" id="cbook">Book inspection</button>' +
+          (cur ? '<a class="btn" href="#/inspect/' + esc(cur.id) + '">Start inspection</a>' : '') +
           '<a class="btn navy" href="#/c/' + esc(c.id) + '/edit">Edit</a>' +
           '<button type="button" class="btn link danger-link" id="cdelete">Delete customer</button>' +
         '</div>' +
@@ -2180,6 +2182,8 @@
       '<section class="card" style="max-width:900px;margin-bottom:18px"><h2>Your signature</h2><p class="muted small" style="margin:4px 0 12px">Goes on the contractor line of the agreements and completion reports <b>you</b> send, as ' + esc(S.user.display) + '. Oren draws his own when he signs in.</p>' +
         '<div class="row">' + (S.mySig ? '<img class="mysig" src="' + esc(S.mySig) + '" alt="Your saved signature">' : '<span class="muted">No signature yet.</span>') +
         '<span class="spacer"></span><button type="button" class="btn' + (S.mySig ? '' : ' primary') + '" id="drawsig">' + (S.mySig ? 'Draw it again' : 'Draw my signature') + '</button></div></section>' +
+      '<section class="card" style="max-width:900px;margin-bottom:18px"><div class="row"><div style="flex:1 1 260px"><h2>Inspection services</h2><p class="muted small" style="margin:4px 0 0">Pictures and wording for Inspection mode: replace a picture, edit wording, add your own services.</p></div>' +
+        '<a class="btn primary" href="#/settings/inspection">Open</a></div></section>' +
       '<form id="sform" class="card" style="max-width:900px" novalidate>' +
       '<h2>Service agreement</h2>' + fld('agreementFinePrint', 'Fine print', 18, 'Empty line between sections. A section’s first line is its title.') +
       '<h2 style="margin-top:22px">Completion report</h2>' + fld('reportFinePrint', 'Acceptance text', 6) +
@@ -2462,13 +2466,535 @@
   }
 
   /* ---------------- router ---------------- */
+  /* ================= Inspection mode =================
+     Used at the customer's house, in front of the customer: findings → services → scope & price.
+     Everything is saved on the phone as you go; saves and photos wait on the phone when there's no signal
+     and go up by themselves later. Wording, pictures and own services: Settings → Inspection services. */
+  const INSP_R = ['R-38', 'R-49', 'R-60'];
+  const INSP_SERVICES = [
+    { id: 'excl', icon: 'paw', name: 'Wildlife exclusion', line: 'We make sure the animal is out, then seal the opening so it can’t come back.',
+      opts: [{ k: 'animal', label: 'Animal', c: ['Raccoon', 'Squirrel', 'Opossum', 'Other'] }, { k: 'method', label: 'Method', c: ['Door + cameras', 'Seal only'] }],
+      scope: 'Wildlife exclusion{animal}: install one-way exclusion door(s) and monitor with cameras; once the animal is no longer inside, seal the entry point(s). Attic work begins after the animal is out.',
+      scope2: 'Wildlife exclusion{animal}: seal the entry point(s) once the animal is confirmed out.' },
+    { id: 'remove', icon: 'remove', name: 'Insulation removal', line: 'Old, dirty or contaminated insulation comes out completely so the attic can be cleaned and re-insulated.',
+      opts: [{ k: 'type', label: 'Type (pick all that are there)', multi: true, c: ['Blown fiberglass', 'Batt', 'Rockwool', 'Cellulose', 'Other'] }],
+      scope: 'Remove and dispose of the existing {type}insulation from the attic{size}.' },
+    { id: 'clean', icon: 'clean', name: 'Attic cleaning', line: 'A clean attic, free of debris and pest waste.', scope: 'Clean the attic of debris, droppings and nesting material.' },
+    { id: 'sanit', icon: 'shield', name: 'Sanitizing', line: 'Kills bacteria and odors left behind by pests.', scope: 'Sanitize and deodorize the attic.' },
+    { id: 'rodent', icon: 'lock', name: 'Rodent proof', line: 'Closes the openings rodents use to get in.', scope: 'Seal obvious and accessible rodent entry points observed from within the attic.' },
+    { id: 'air', icon: 'wind', name: 'Air seal', line: 'Stops conditioned air leaking into the attic: more comfort, lower bills.', scope: 'Air seal attic penetrations and gaps (top plates, wiring and plumbing openings).' },
+    { id: 'baffle', icon: 'wind', name: 'Baffle install', line: 'Keeps insulation away from the vents so the attic can breathe.', scope: 'Install rafter baffles at the eaves to keep soffit vents open.' },
+    { id: 'top', icon: 'layers', name: 'Insulation top-off', line: 'Your insulation is in good shape, just too thin: we add more on top to reach today’s recommended level.',
+      opts: [{ k: 'type', label: 'Type', c: ['Blown fiberglass', 'Blown cellulose', 'Other'] }, { k: 'r', label: 'R-value', c: INSP_R }],
+      scope: 'Top off the existing insulation with blown-in {type} to {r}{size} (no removal).' },
+    { id: 'fg', icon: 'layers', name: 'Install blown fiberglass', line: 'Brings the attic up to modern insulation levels.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in fiberglass insulation to {r}{size}.' },
+    { id: 'cel', icon: 'layers', name: 'Install blown cellulose', line: 'Dense insulation that also helps block air movement.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in cellulose insulation to {r}{size}.' },
+    { id: 'batt', icon: 'layers', name: 'Install batt fiberglass', line: 'Insulation rolls fitted between the framing.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install fiberglass batt insulation to {r}{size}.' },
+    { id: 'duct', icon: 'pipe', name: 'Duct replacing or fixing', line: 'Leaky or damaged ducts waste the air you pay to cool and heat.', opts: [{ k: 'act', label: 'Work', c: ['Replace', 'Repair'] }], scope: '{act} and seal damaged ductwork.' },
+    { id: 'dclean', icon: 'pipe', name: 'Duct cleaning', line: 'Removes dust and debris from the air you breathe.', scope: 'Clean the HVAC duct system.' },
+    { id: 'solar', icon: 'sun', name: 'Solar fan install', line: 'Pulls hot air out of the attic using free solar power.', opts: [{ k: 'qty', label: 'How many', c: ['1', '2', '3', '4'] }], scope: 'Install {qty} solar-powered attic fan(s).' },
+  ];
+  const INSP_FINDINGS = [
+    { id: 'low', label: 'Insulation too low / below recommended level', s: ['top'] },
+    { id: 'cont', label: 'Insulation contaminated (droppings, urine-soaked, clumped)', s: ['remove', 'clean', 'sanit', 'rodent', 'fg'] },
+    { id: 'wild', label: 'Wildlife in the attic (raccoon, squirrel, opossum)', s: ['excl', 'remove', 'clean', 'sanit'] },
+    { id: 'ducts', label: 'Torn, crushed or disconnected ducts', s: ['duct'] },
+    { id: 'rodents', label: 'Rodent activity (droppings, nests, tunnels in insulation)', s: ['clean', 'sanit', 'rodent'] },
+    { id: 'entry', label: 'Rodent entry points (eaves, gable vents, pipe and roof openings)', s: ['rodent'] },
+    { id: 'odor', label: 'Strong urine / ammonia smell', s: ['sanit'] },
+    { id: 'comp', label: 'Compressed, settled or walked-on insulation', s: ['top'] },
+    { id: 'bare', label: 'Bare spots / uneven or missing insulation', s: ['top'] },
+    { id: 'vents', label: 'Insulation blocking the soffit vents', s: ['baffle'] },
+    { id: 'hot', label: 'Attic overheating / poor ventilation', s: ['solar', 'baffle'] },
+    { id: 'leaks', label: 'Air leaks (top plates, pipes, wires, can lights, dirty streaks)', s: ['air'] },
+    { id: 'hatch', label: 'Attic hatch or pull-down stairs not sealed or insulated', s: ['air'] },
+    { id: 'dirty', label: 'Dirty / dusty ducts or return', s: ['dclean'] },
+    { id: 'dead', label: 'Dead animal / heavy debris', s: ['clean', 'sanit'] },
+  ];
+  const INSP_NOTES = [
+    { id: 'n_roof', label: 'Roof leak / water stains' }, { id: 'n_mold', label: 'Mold or microbial growth' },
+    { id: 'n_wire', label: 'Chewed or damaged wiring' }, { id: 'n_verm', label: 'Suspected vermiculite or asbestos' },
+    { id: 'n_struct', label: 'Structural damage' }, { id: 'n_pest', label: 'Insects or pests needing pest control' },
+  ];
+  const INSP_ICONS = {
+    paw: '<circle cx="6.5" cy="9" r="1.8"/><circle cx="10" cy="5.5" r="1.8"/><circle cx="14" cy="5.5" r="1.8"/><circle cx="17.5" cy="9" r="1.8"/><path d="M12 11c-3 0-5.5 3.5-5.5 6 0 1.5 1.2 2.5 2.7 2.5 1.2 0 1.8-.6 2.8-.6s1.6.6 2.8.6c1.5 0 2.7-1 2.7-2.5 0-2.5-2.5-6-5.5-6z"/>',
+    remove: '<path d="M3 17h18M3 21h18"/><path d="M12 13V3M8 7l4-4 4 4"/>',
+    clean: '<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z"/><path d="M18.5 15l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/>',
+    shield: '<path d="M12 3l7 3v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',
+    wind: '<path d="M3 8h11a3 3 0 10-3-3M3 12h16a3 3 0 11-3 3M3 16h8"/>',
+    layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5M3 16l9 5 9-5"/>',
+    pipe: '<path d="M3 9h10a4 4 0 014 4v8M3 15h7a1 1 0 011 1v5"/><path d="M3 7v10"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  };
+  const inspIcon = (k, size) => '<svg width="' + (size || 30) + '" height="' + (size || 30) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (INSP_ICONS[k] || INSP_ICONS.plus) + '</svg>';
+  const CAM_ICON = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
+  const CHECK_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>';
+
+  // The service list with your own wording, pictures and services (Settings → Inspection services) applied.
+  function inspCatalog() {
+    let c = {};
+    try { c = JSON.parse((S.settings && S.settings.inspCatalog) || '{}') || {}; } catch (e) { c = {}; }
+    c.items = c.items || {}; c.custom = Array.isArray(c.custom) ? c.custom : []; c.hidden = Array.isArray(c.hidden) ? c.hidden : []; c.pics = c.pics || {};
+    return c;
+  }
+  function inspLists(includeHidden) {
+    const cat = inspCatalog();
+    const over = (x) => Object.assign({}, x, cat.items[x.id] || {}, { pic: cat.pics[x.id] || '', hidden: cat.hidden.indexOf(x.id) >= 0 });
+    const services = INSP_SERVICES.map(over).concat(cat.custom.map((x) => Object.assign({ icon: 'plus', own: true }, x, { pic: cat.pics[x.id] || '', hidden: cat.hidden.indexOf(x.id) >= 0 })));
+    const findings = INSP_FINDINGS.map(over);
+    return { services: includeHidden ? services : services.filter((x) => !x.hidden), findings: includeHidden ? findings : findings.filter((x) => !x.hidden), cat };
+  }
+
+  // On-phone storage (IndexedDB): the waiting saves and photos, and copies of the service pictures.
+  const idb = (() => {
+    let p;
+    const open = () => p || (p = new Promise((ok, bad) => {
+      const r = indexedDB.open('atticsafe-crm', 1);
+      r.onupgradeneeded = () => { const db = r.result; ['queue', 'pics'].forEach((n) => { if (!db.objectStoreNames.contains(n)) db.createObjectStore(n, { keyPath: 'id' }); }); };
+      r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error);
+    }));
+    const tx = async (store, mode, fn) => { const db = await open(); return new Promise((ok, bad) => { const t = db.transaction(store, mode); const req = fn(t.objectStore(store)); t.oncomplete = () => ok(req ? req.result : undefined); t.onerror = () => bad(t.error); }); };
+    return { put: (st, v) => tx(st, 'readwrite', (s) => s.put(v)), del: (st, k) => tx(st, 'readwrite', (s) => s.delete(k)), get: (st, k) => tx(st, 'readonly', (s) => s.get(k)), all: (st) => tx(st, 'readonly', (s) => s.getAll()) };
+  })();
+
+  /* ---- the waiting line: saves and photos go up when there's signal ---- */
+  S.net = { online: navigator.onLine, waiting: 0, busy: false, failed: '' };
+  async function queueCount() { try { S.net.waiting = (await idb.all('queue')).length; } catch (e) { S.net.waiting = 0; } drawNet(); return S.net.waiting; }
+  function drawNet() {
+    const el = $('#insp-net'); if (!el) return;
+    const n = S.net.waiting;
+    const off = !S.net.online;
+    el.className = 'insp-net ' + (off ? 'off' : n ? 'busy' : 'on');
+    el.textContent = off ? 'Offline' + (n ? ' · ' + n + ' waiting' : '') : n ? (S.net.busy ? 'Sending ' + n + '…' : n + ' waiting') : 'Online';
+    el.title = off ? 'No signal: everything is saved on this phone and goes up by itself later.' : '';
+  }
+  async function enqueue(item) { await idb.put('queue', Object.assign({ createdAt: Date.now(), tries: 0 }, item)); await queueCount(); pumpQueue(); }
+  let pumping = null;
+  function pumpQueue() {
+    if (pumping) return pumping;
+    pumping = (async () => {
+      S.net.busy = true; drawNet();
+      try {
+        const items = (await idb.all('queue')).sort((a, b) => (a.kind === b.kind ? a.createdAt - b.createdAt : a.kind === 'save' ? -1 : 1));
+        for (const it of items) {
+          try {
+            if (it.kind === 'save') {
+              const out = await api('saveInspection', it.data);
+              const j = S.jobs.find((x) => x.id === it.data.jobId); if (j && out.job) { Object.assign(j, out.job); saveCache(); }
+            } else if (it.kind === 'photo') {
+              const j = S.jobs.find((x) => x.id === it.jobId);
+              if (!j) { await idb.del('queue', it.id); continue; }
+              const pid = j.photoJobId || await ensurePhotoLink(j, true);
+              await papi('upload', { jobId: pid, clientId: it.id, takenAt: it.takenAt, mime: 'image/jpeg', note: it.note || '', stage: 'before', retry: it.tries > 0, data: it.data, thumb: it.thumb, view: it.view }, 120000);
+              delete S.photos[pid];
+            }
+            await idb.del('queue', it.id);
+            S.net.online = true;
+          } catch (e) {
+            if (e.code === 'network' || /No connection|slow right now/.test(e.message || '')) { S.net.online = false; break; } // no signal: try again later
+            it.tries = (it.tries || 0) + 1; it.error = e.message; await idb.put('queue', it);
+            if (it.tries >= 3 && !S.net.failed) { S.net.failed = e.message; toast('Could not send something from the inspection: ' + e.message, { bad: true }); }
+          }
+          await queueCount();
+        }
+      } catch (e) { /* storage not available */ }
+      S.net.busy = false; await queueCount();
+      pumping = null;
+    })();
+    return pumping;
+  }
+  window.addEventListener('online', () => { S.net.online = true; drawNet(); pumpQueue(); });
+  window.addEventListener('offline', () => { S.net.online = false; drawNet(); });
+  setInterval(() => { if (S.net.waiting && !pumping) { S.net.online = navigator.onLine; pumpQueue(); } }, 30000);
+  setTimeout(() => { queueCount().then((n) => { if (n && S.pin) pumpQueue(); }); }, 2500);
+
+  /* ---- service pictures: kept on the phone so they show with no signal ---- */
+  S.picMem = S.picMem || {};
+  async function loadPics(ids) {
+    ids = ids.filter((id) => id && !S.picMem[id]);
+    if (!ids.length) return;
+    const missing = [];
+    for (const id of ids) { try { const r = await idb.get('pics', id); if (r && r.data) S.picMem[id] = r.data; else missing.push(id); } catch (e) { missing.push(id); } }
+    if (missing.length && navigator.onLine) {
+      try {
+        for (let i = 0; i < missing.length; i += 10) {
+          const out = await api('inspPictures', { ids: missing.slice(i, i + 10) });
+          for (const id of Object.keys(out.pictures || {})) { S.picMem[id] = out.pictures[id]; idb.put('pics', { id, data: out.pictures[id] }).catch(() => {}); }
+        }
+      } catch (e) { /* show the drawings */ }
+    }
+    $$('img[data-pic]').forEach((img) => { const d = S.picMem[img.dataset.pic]; if (d && !img.src) { img.src = d; img.hidden = false; } });
+  }
+  const picHtml = (item, size) => '<div class="ip-pic" style="width:' + size + 'px;height:' + size + 'px">' + inspIcon(item.icon || 'plus', Math.round(size * 0.54)) +
+    (item.pic ? '<img data-pic="' + esc(item.pic) + '" alt=""' + (S.picMem[item.pic] ? ' src="' + S.picMem[item.pic] + '"' : ' hidden') + '>' : '') + '</div>';
+
+  /* ---- the inspection itself (kept on the phone as you go) ---- */
+  const draftKey = (jid) => 'crm.insp.' + jid;
+  function loadDraft(j) {
+    try { const d = JSON.parse(localStorage.getItem(draftKey(j.id)) || 'null'); if (d) return d; } catch (e) { /* new */ }
+    const prev = j.inspection && typeof j.inspection === 'object' ? j.inspection : {};
+    return { jobId: j.id, customerId: j.customerId, step: 1, found: prev.found || {}, notes: prev.notes || {}, on: prev.on || {}, sel: prev.sel || {},
+      sqft: prev.sqft || '', custom: prev.custom || [], scope: j.scope || '', scopeEdited: !!j.scope, genScope: '', price: j.price ? String(j.price) : '',
+      pct: prev.pct != null ? String(prev.pct) : '10', priv: '', photos: prev.photos || {}, startedAt: Date.now() };
+  }
+  const saveDraft = (d) => { try { localStorage.setItem(draftKey(d.jobId), JSON.stringify(d)); } catch (e) { /* phone storage full */ } };
+  const numOf = (v) => Number(String(v == null ? '' : v).replace(/[^0-9.]/g, '')) || 0;
+  function inspScopeText(d, services) {
+    const size = numOf(d.sqft) ? ' (approx. ' + numOf(d.sqft).toLocaleString('en-US') + ' sq ft)' : '';
+    const lines = [];
+    services.concat(d.custom.map((x) => Object.assign({ own: true }, x))).forEach((v) => {
+      if (!d.on[v.id]) return;
+      const sel = d.sel[v.id] || {};
+      const types = [].concat(sel.type || []).filter(Boolean).map((x) => x.toLowerCase());
+      const typeList = types.length > 1 ? types.slice(0, -1).join(', ') + ' and ' + types[types.length - 1] : types[0] || '';
+      let tpl = v.id === 'excl' && sel.method === 'Seal only' ? (v.scope2 || v.scope) : v.scope;
+      const typeTxt = v.id === 'remove' ? (typeList ? typeList + ' ' : '') : (typeList || 'fiberglass').replace(/^blown /, '');
+      tpl = String(tpl || v.name || '')
+        .replace(/\{type\}/g, typeTxt).replace(/\{r\}/g, sel.r || 'R-49').replace(/\{size\}/g, size).replace(/\{qty\}/g, sel.qty || '1')
+        .replace(/\{act\}/g, sel.act || 'Repair').replace(/\{animal\}/g, sel.animal ? ' (' + sel.animal.toLowerCase() + ')' : '');
+      lines.push(tpl);
+    });
+    return lines.map((t, i) => (i + 1) + '. ' + t).join('\n');
+  }
+
+  function renderInspectList() {
+    S.inspecting = false;
+    const today = todayStr();
+    const open = (j) => ['lead', 'inspection', 'proposal'].indexOf(j.stage) >= 0;
+    const todays = S.jobs.filter((j) => (j.inspectionAt || '').slice(0, 10) === today && j.stage !== 'lost').sort((a, b) => (a.inspectionAt < b.inspectionAt ? -1 : 1));
+    const q = (S.inspQ || '').toLowerCase();
+    const others = S.jobs.filter((j) => open(j) && todays.indexOf(j) < 0).map((j) => ({ j, c: custById(j.customerId) })).filter((x) => x.c && (!q || (x.c.name + ' ' + (x.c.address || '') + ' ' + (x.c.phone || '')).toLowerCase().indexOf(q) >= 0))
+      .sort((a, b) => ((b.j.inspectionAt || b.j.updatedAt || '') > (a.j.inspectionAt || a.j.updatedAt || '') ? 1 : -1)).slice(0, 30);
+    const row = (j, c, time) => '<a class="ip-cust" href="#/inspect/' + esc(j.id) + '"><span class="ip-time">' + esc(time) + '</span><span class="ip-cust-txt"><b>' + esc(c.name) + '</b><span>' + esc(c.address || '') + '</span>' +
+      (localStorage.getItem(draftKey(j.id)) ? '<span class="ip-resume">In progress — tap to continue</span>' : '') + '</span></a>';
+    app.innerHTML = inspHeader({ title: 'Inspection', label: 'AtticSafe', back: '#/board', backLabel: 'CRM' }) +
+      '<main class="ip-body">' +
+      '<h2 class="ip-h">Today’s inspections</h2>' +
+      (todays.length ? todays.map((j) => { const c = custById(j.customerId); return c ? row(j, c, timeOf(j.inspectionAt) || 'Today') : ''; }).join('') : '<p class="muted">No inspections booked for today.</p>') +
+      '<h2 class="ip-h" style="margin-top:22px">Other open customers</h2>' +
+      '<input class="ip-search" id="ip-q" type="search" placeholder="Search name, address, phone" aria-label="Search customers" value="' + esc(S.inspQ || '') + '">' +
+      '<div id="ip-others">' + others.map((x) => row(x.j, x.c, x.j.inspectionAt ? new Date(parseLocal(x.j.inspectionAt)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '—')).join('') + '</div>' +
+      '</main>';
+    bindInspHeader();
+    const qi = $('#ip-q');
+    qi.oninput = () => { S.inspQ = qi.value; const pos = qi.selectionStart; renderInspectList(); const n = $('#ip-q'); n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* */ } };
+  }
+
+  function inspHeader(o) {
+    return '<header class="ip-top">' +
+      '<div class="ip-top-row">' +
+        (o.backAction ? '<button type="button" class="ip-back" id="ip-back" aria-label="Back">' : '<a class="ip-back" href="' + esc(o.back || '#/inspect') + '" aria-label="' + esc(o.backLabel || 'Back') + '">') +
+          '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>' +
+        (o.backAction ? '</button>' : '</a>') +
+        '<div class="ip-titles"><div class="ip-label">' + esc(o.label || '') + '</div><h1>' + esc(o.title) + '</h1></div>' +
+        '<span class="insp-net" id="insp-net"></span>' +
+      '</div>' +
+      (o.cust ? '<div class="ip-cust-line">' + esc(o.cust.name) + (o.cust.address ? ' · ' + esc(o.cust.address) : '') + '</div>' : '') +
+      (o.step ? '<div class="ip-steps">' + [1, 2, 3].map((n) => '<span class="' + (n <= o.step ? 'on' : '') + '"></span>').join('') + '</div>' : '') +
+      '</header>';
+  }
+  function bindInspHeader() { drawNet(); queueCount(); }
+
+  function renderInspect(jid) {
+    const j = S.jobs.find((x) => x.id === jid);
+    const c = j && custById(j.customerId);
+    if (!j || !c) { location.hash = '#/inspect'; return; }
+    S.inspecting = true;
+    const d = loadDraft(j);
+    const L = inspLists(false);
+    const keepY = S.inspKeepY; S.inspKeepY = null;
+    // Every change starts from the latest saved copy (a photo can finish in the background while you keep tapping).
+    const set = (fn, opts) => {
+      const cur = loadDraft(j); fn(cur); saveDraft(cur);
+      if (location.hash !== '#/inspect/' + jid) return; // you left this screen meanwhile
+      S.inspKeepY = opts && opts.top ? null : window.scrollY; renderInspect(jid);
+    };
+    const titles = { 1: 'What we found', 2: 'Recommended services', 3: 'Scope & price' };
+    let body = '', foot = '';
+
+    if (d.step === 1) {
+      const findRow = (f, kind) => {
+        const on = kind === 'note' ? !!d.notes[f.id] : !!d.found[f.id];
+        const n = d.photos[f.id] || 0;
+        return '<div class="ip-find' + (on ? ' on' : '') + '">' +
+          '<button type="button" class="ip-find-main" data-' + kind + '="' + esc(f.id) + '" aria-pressed="' + on + '"><span class="ip-box">' + (on ? CHECK_ICON : '') + '</span>' +
+            (f.pic ? picHtml(f, 40) : '') + '<span class="ip-find-txt">' + esc(f.label) + (n ? '<span class="ip-photos">' + n + ' photo' + (n > 1 ? 's' : '') + '</span>' : '') + '</span></button>' +
+          '<label class="ip-cam" aria-label="Take a photo: ' + esc(f.label) + '">' + CAM_ICON + '<input type="file" accept="image/*" capture="environment" data-photo="' + esc(f.id) + '" data-label="' + esc(f.label) + '" hidden></label>' +
+        '</div>';
+      };
+      body = '<p class="ip-intro">Tap what you see. The matching services get checked for you on the next screen. Photos are saved as <b>Before</b> photos.</p>' +
+        L.findings.map((f) => findRow(f, 'find')).join('') +
+        '<h2 class="ip-h" style="margin-top:20px">Note only <span class="muted small">(goes on record, never in the scope)</span></h2>' +
+        INSP_NOTES.map((f) => findRow(f, 'note')).join('');
+      foot = '<button type="button" class="ip-next" id="ip-next">Next: services</button>';
+    } else if (d.step === 2) {
+      const all = L.services.concat(d.custom.map((x) => Object.assign({ icon: 'plus', own: true, line: '' }, x)));
+      body = '<label class="ip-size"><span>Attic size</span><input id="ip-sqft" inputmode="numeric" placeholder="1,800" value="' + esc(d.sqft) + '" autocomplete="off"><span class="muted">sq ft</span></label>' +
+        all.map((v) => {
+          const on = !!d.on[v.id];
+          const sel = d.sel[v.id] || {};
+          return '<div class="ip-svc' + (on ? ' on' : '') + '">' +
+            '<button type="button" class="ip-svc-main" data-svc="' + esc(v.id) + '" aria-pressed="' + on + '">' + picHtml(v, 64) +
+              '<span class="ip-svc-txt"><b>' + esc(v.name) + '</b>' + (v.line ? '<span>' + esc(v.line) + '</span>' : '') + '</span><span class="ip-box big">' + (on ? CHECK_ICON : '') + '</span></button>' +
+            (on && v.opts ? '<div class="ip-opts">' + v.opts.map((o) => '<div class="ip-opt"><div class="ip-opt-l">' + esc(o.label) + '</div><div class="ip-chips">' +
+              o.c.map((ch) => { const cur = sel[o.k]; const picked = o.multi ? [].concat(cur || []).indexOf(ch) >= 0 : cur === ch;
+                return '<button type="button" class="ip-chip' + (picked ? ' on' : '') + '" aria-pressed="' + picked + '" data-opt="' + esc(v.id + '|' + o.k + '|' + ch + '|' + (o.multi ? 1 : 0)) + '">' + esc(ch) + '</button>'; }).join('') +
+              '</div></div>').join('') + '</div>' : '') +
+          '</div>';
+        }).join('') +
+        '<button type="button" class="ip-add" id="ip-add">+ Add my own service</button>';
+      foot = '<button type="button" class="ip-next" id="ip-next">Next: scope &amp; price</button>';
+    } else {
+      const gen = inspScopeText(d, L.services);
+      if (!d.scopeEdited || !d.scope) { d.scope = gen; d.scopeEdited = false; }
+      d.genScope = gen; saveDraft(d);
+      const noted = INSP_NOTES.filter((n) => d.notes[n.id]).map((n) => n.label);
+      body = '<section class="ip-card"><div class="row"><h2 class="ip-h" style="margin:0">Scope of work</h2><span class="spacer"></span>' +
+          (d.scopeEdited && d.scope !== gen ? '<button type="button" class="btn link" id="ip-regen">Rebuild from services</button>' : '') + '</div>' +
+          '<textarea id="ip-scope" rows="' + Math.max(5, d.scope.split('\n').length + 2) + '" aria-label="Scope of work">' + esc(d.scope) + '</textarea>' +
+          '<div class="muted small">You can change this text. It goes into the job, the proposal and the service agreement.</div></section>' +
+        (noted.length ? '<div class="ip-noted">Noted conditions (not in the scope): ' + esc(noted.join(', ')) + '</div>' : '') +
+        '<section class="ip-card">' +
+          '<label class="ip-money"><span class="big">Total price</span><input id="ip-price" inputmode="decimal" placeholder="$0" value="' + esc(d.price) + '" autocomplete="off"></label>' +
+          '<label class="ip-money"><span>Deposit</span><input id="ip-pct" class="pct" inputmode="decimal" value="' + esc(d.pct) + '" autocomplete="off" aria-label="Deposit percent"><span class="muted">%</span><b id="ip-dep"></b></label>' +
+          '<div class="ip-money total"><span>Balance at completion</span><b id="ip-bal"></b></div>' +
+        '</section>' +
+        '<label class="f"><span>Private note <span class="hint">only you see it — goes on the timeline</span></span><textarea id="ip-priv" rows="2" placeholder="e.g. Dog in the backyard, needs the 12 ft ladder">' + esc(d.priv) + '</textarea></label>';
+      foot = '<button type="button" class="ip-next" id="ip-sign">Sign now on this phone</button>' +
+        '<div class="ip-foot2"><button type="button" class="btn navy-outline" id="ip-prop">Send proposal</button><button type="button" class="btn navy-outline" id="ip-save">Save to CRM</button></div>';
+    }
+
+    app.innerHTML = inspHeader({ title: titles[d.step], label: 'Step ' + d.step + ' of 3', backAction: true, cust: c, step: d.step }) +
+      '<main class="ip-body">' + body + '</main><footer class="ip-foot">' + foot + '</footer>';
+    bindInspHeader();
+    if (keepY != null) window.scrollTo(0, keepY); else window.scrollTo(0, 0);
+    loadPics([].concat(L.services, L.findings).map((x) => x.pic).filter(Boolean));
+
+    $('#ip-back').onclick = () => { if (d.step > 1) set((x) => { x.step--; }, { top: true }); else location.hash = '#/inspect'; };
+    const next = $('#ip-next');
+    if (next) next.onclick = () => set((x) => { x.step++; }, { top: true });
+
+    if (d.step === 1) {
+      $$('[data-find]').forEach((b) => { b.onclick = () => set((x) => { const id = b.dataset.find; const f = INSP_FINDINGS.find((y) => y.id === id); x.found[id] = !x.found[id]; if (x.found[id] && f) f.s.forEach((s) => { x.on[s] = true; }); }); });
+      $$('[data-note]').forEach((b) => { b.onclick = () => set((x) => { x.notes[b.dataset.note] = !x.notes[b.dataset.note]; }); });
+      $$('input[data-photo]').forEach((inp) => {
+        inp.onchange = async () => {
+          const files = Array.from(inp.files || []); inp.value = '';
+          for (const f of files) {
+            try {
+              const { img, url } = await loadImage(f);
+              const big = drawScaled(img, img.naturalWidth, img.naturalHeight, 1600); URL.revokeObjectURL(url);
+              const blob = await canvasToBlob(big, 'image/jpeg', 0.8); const pv = await makePreviews(big); big.width = big.height = 0;
+              await enqueue({ id: 'ip' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), kind: 'photo', jobId: j.id, note: inp.dataset.label, takenAt: Date.now(),
+                data: await blobToBase64(blob), thumb: await blobToBase64(pv.thumb), view: await blobToBase64(pv.view) });
+              set((x) => { x.photos[inp.dataset.photo] = (x.photos[inp.dataset.photo] || 0) + 1; if (INSP_NOTES.some((n) => n.id === inp.dataset.photo)) x.notes[inp.dataset.photo] = true; else if (!x.found[inp.dataset.photo]) { x.found[inp.dataset.photo] = true; const fd = INSP_FINDINGS.find((y) => y.id === inp.dataset.photo); if (fd) fd.s.forEach((s) => { x.on[s] = true; }); } });
+              toast(S.net.online ? 'Photo saved' : 'Photo saved on the phone — it uploads when there’s signal');
+            } catch (e) { toast('That photo could not be read: ' + e.message, { bad: true }); }
+          }
+        };
+      });
+    } else if (d.step === 2) {
+      $('#ip-sqft').oninput = (e) => { d.sqft = e.target.value; saveDraft(d); };
+      $$('[data-svc]').forEach((b) => { b.onclick = () => set((x) => { x.on[b.dataset.svc] = !x.on[b.dataset.svc]; }); });
+      $$('[data-opt]').forEach((b) => { b.onclick = () => set((x) => {
+        const [id, k, ch, multi] = b.dataset.opt.split('|');
+        const sel = x.sel[id] = x.sel[id] || {};
+        if (multi === '1') { const cur = [].concat(sel[k] || []); sel[k] = cur.indexOf(ch) >= 0 ? cur.filter((y) => y !== ch) : cur.concat([ch]); }
+        else sel[k] = sel[k] === ch ? '' : ch;
+      }); });
+      $('#ip-add').onclick = () => {
+        const m = openModal('Add my own service', '<form id="ipaform"><label class="f">Name<input name="name" required autocomplete="off" placeholder="e.g. Gutter guard"></label>' +
+          '<label class="f" style="margin-top:10px">Wording in the scope<textarea name="scope" rows="3" placeholder="e.g. Install gutter guards on the front gutters."></textarea></label>' +
+          '<label class="check" style="margin-top:10px"><input type="checkbox" name="keep"><span>Also add it to my service list for next time</span></label>' +
+          '<p class="err" id="ipaerr"></p><div class="row"><button class="btn primary">Add</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+        const f = $('#ipaform', m);
+        f.onsubmit = (e) => {
+          e.preventDefault();
+          const name = f.name.value.trim(); if (!name) { $('#ipaerr', m).textContent = 'Give it a name.'; return; }
+          const svc = { id: 'own' + Date.now().toString(36), name, scope: f.scope.value.trim() || name };
+          if (f.keep.checked) {
+            const cat = inspCatalog(); cat.custom.push(Object.assign({ line: '' }, svc));
+            api('saveInspCatalog', { catalog: cat }).then((out) => { S.settings.inspCatalog = JSON.stringify(out.catalog); saveCache(); }).catch((err) => toast('Not added to the list: ' + err.message, { bad: true }));
+          }
+          closeModal();
+          set((x) => { x.custom.push(svc); x.on[svc.id] = true; });
+        };
+      };
+    } else {
+      const sc = $('#ip-scope');
+      const grow = () => { sc.style.height = 'auto'; sc.style.height = (sc.scrollHeight + 4) + 'px'; };
+      grow();
+      sc.oninput = () => { d.scope = sc.value; d.scopeEdited = sc.value !== d.genScope; saveDraft(d); grow(); };
+      const rg = $('#ip-regen'); if (rg) rg.onclick = () => set((x) => { x.scope = x.genScope; x.scopeEdited = false; });
+      const calc = () => {
+        const p = numOf(d.price), pct = numOf(d.pct), dep = Math.round(p * pct) / 100;
+        $('#ip-dep').textContent = p ? money(dep) : '—'; $('#ip-bal').textContent = p ? money(Math.round((p - dep) * 100) / 100) : '—';
+        return { p, dep };
+      };
+      calc();
+      $('#ip-price').oninput = (e) => { d.price = e.target.value; saveDraft(d); calc(); };
+      $('#ip-pct').oninput = (e) => { d.pct = e.target.value; saveDraft(d); calc(); };
+      $('#ip-priv').oninput = (e) => { d.priv = e.target.value; saveDraft(d); };
+      const payload = () => {
+        const { p, dep } = calc();
+        const found = INSP_FINDINGS.filter((f) => d.found[f.id]).map((f) => f.label);
+        const noted = INSP_NOTES.filter((n) => d.notes[n.id]).map((n) => n.label);
+        const svcs = L.services.concat(d.custom).filter((v) => d.on[v.id]).map((v) => v.name);
+        const summary = 'Inspection' + (found.length ? '\nFound: ' + found.join('; ') : '') + (svcs.length ? '\nServices: ' + svcs.join(', ') : '') +
+          (noted.length ? '\nNoted conditions (not in scope): ' + noted.join(', ') : '') + (p ? '\nPrice: ' + money(p) + ' (deposit ' + money(dep) + ')' : '') + (d.priv.trim() ? '\nPrivate note: ' + d.priv.trim() : '');
+        return { customerId: c.id, jobId: j.id, clientId: 'ins' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          inspection: { found: d.found, notes: d.notes, on: d.on, sel: d.sel, sqft: d.sqft, custom: d.custom, pct: numOf(d.pct), photos: d.photos },
+          scope: d.scope, price: p ? String(p) : '', deposit: p ? String(dep) : '', summary };
+      };
+      // Save: straight away when there's signal, otherwise it waits on the phone and goes up later.
+      const saveIt = async (needNow) => {
+        const data = payload();
+        Object.assign(j, { scope: data.scope, price: data.price, deposit: data.deposit }); saveCache();
+        try {
+          const out = await api('saveInspection', data);
+          Object.assign(j, out.job); saveCache(); delete S.activity[c.id];
+          d.priv = ''; saveDraft(d); return true;
+        } catch (e) {
+          if (e.code !== 'network') throw e;
+          await enqueue({ id: data.clientId, kind: 'save', data });
+          d.priv = ''; saveDraft(d);
+          if (needNow) throw new Error('No signal right now. The inspection is saved on this phone and goes to the CRM by itself — try again when there’s signal.');
+          return false;
+        }
+      };
+      const busy = (b, txt) => { const old = b.textContent; $$('.ip-foot button').forEach((x) => { x.disabled = true; }); b.textContent = txt; return () => { $$('.ip-foot button').forEach((x) => { x.disabled = false; }); b.textContent = old; }; };
+      $('#ip-save').onclick = async (e) => {
+        const done = busy(e.currentTarget, 'Saving…');
+        try { const now = await saveIt(false); toast(now ? 'Saved to the CRM' : 'Saved on the phone — it goes to the CRM when there’s signal'); }
+        catch (err) { toast(err.message, { bad: true }); }
+        finally { done(); }
+      };
+      $('#ip-prop').onclick = async (e) => {
+        if (!numOf(d.price)) { toast('Enter the total price first.', { bad: true }); $('#ip-price').focus(); return; }
+        const done = busy(e.currentTarget, 'Saving…');
+        try {
+          await saveIt(true);
+          await pumpQueue(); // inspection photos go up first, so the proposal can show them
+          const left = (await idb.all('queue')).filter((x) => x.kind === 'photo' && x.jobId === j.id).length;
+          if (left && !confirm(left + ' photo' + (left > 1 ? 's have' : ' has') + ' not uploaded yet, so the proposal would go without ' + (left > 1 ? 'them' : 'it') + '. Continue anyway?')) { done(); return; }
+          if (j.photoJobId) delete S.photos[j.photoJobId];
+          localStorage.removeItem(draftKey(j.id)); S.inspecting = false;
+          location.hash = '#/c/' + c.id + '/j/' + j.id + '/proposal';
+        } catch (err) { toast(err.message, { bad: true }); done(); }
+      };
+      $('#ip-sign').onclick = async (e) => {
+        if (!numOf(d.price)) { toast('Enter the total price first.', { bad: true }); $('#ip-price').focus(); return; }
+        if (!d.scope.trim()) { toast('The scope of work is empty.', { bad: true }); return; }
+        if (!(await ensureMySig())) return;
+        const win = window.open('about:blank', '_blank'); // opened now, so the phone doesn't block it later
+        const done = busy(e.currentTarget, 'Making the agreement…');
+        try {
+          await saveIt(true);
+          const built = await buildAgreement(c, j);
+          const ag = await createSignDoc(c, j, 'agreement', built);
+          noteLater(c.id, j.id, 'doc', 'Service agreement made at the inspection — signed on our phone');
+          localStorage.removeItem(draftKey(j.id)); S.inspecting = false;
+          if (win) win.location.href = signLinkOf(ag.id); else location.href = signLinkOf(ag.id);
+          location.hash = '#/c/' + c.id + '/j/' + j.id;
+        } catch (err) { if (win) win.close(); toast(err.message, { bad: true }); done(); }
+      };
+    }
+  }
+
+  /* ---- Settings → Inspection services: pictures and wording ---- */
+  function renderInspSettings() {
+    S.inspecting = false;
+    const L = inspLists(true);
+    const row = (v, kind) => '<div class="ips-row' + (v.hidden ? ' hidden-svc' : '') + '">' + picHtml(v, 64) +
+      '<div class="ips-txt"><b>' + esc(v.name || v.label) + '</b>' + (v.line ? '<span>' + esc(v.line) + '</span>' : '') + (v.hidden ? '<span class="muted small">Hidden at inspections</span>' : '') + '</div>' +
+      '<div class="ips-btns">' +
+        '<label class="btn small">Replace picture<input type="file" accept="image/*" data-pickey="' + esc(v.id) + '" hidden></label>' +
+        (v.pic ? '<button type="button" class="btn small link" data-unpic="' + esc(v.id) + '">Back to the drawing</button>' : '') +
+        '<button type="button" class="btn small link" data-edit="' + esc(kind + '|' + v.id) + '">Edit wording</button>' +
+        (kind === 'svc' ? '<button type="button" class="btn small link" data-hide="' + esc(v.id) + '">' + (v.hidden ? 'Show' : 'Hide') + '</button>' : '') +
+        (v.own ? '<button type="button" class="btn small link danger-link" data-del="' + esc(v.id) + '">Delete</button>' : '') +
+      '</div></div>';
+    const html = '<a class="back" href="#/settings">← Settings</a><h1 style="margin:0 0 4px">Inspection services</h1>' +
+      '<p class="muted small" style="margin:0 0 16px">Pictures and wording used in Inspection mode. Changes show for both of you. Pictures are made smaller on the phone and kept in the company Google Drive.</p>' +
+      '<section class="card" style="max-width:900px;margin-bottom:18px"><div class="row"><h2>Services</h2><span class="spacer"></span><button type="button" class="btn primary" id="ips-add">+ Add a service</button></div>' +
+        L.services.map((v) => row(v, 'svc')).join('') + '</section>' +
+      '<section class="card" style="max-width:900px"><h2>Findings</h2><p class="muted small" style="margin:4px 0 8px">A picture here is optional; without one, findings show as a simple list.</p>' + L.findings.map((v) => row(v, 'find')).join('') + '</section>';
+    app.innerHTML = shell('settings', html);
+    bindShell();
+    loadPics(L.services.concat(L.findings).map((x) => x.pic).filter(Boolean));
+    const saveCat = async (cat, msg) => {
+      try { const out = await api('saveInspCatalog', { catalog: cat }); S.settings.inspCatalog = JSON.stringify(out.catalog); saveCache(); toast(msg); renderInspSettings(); }
+      catch (e) { toast(e.message, { bad: true }); }
+    };
+    $$('input[data-pickey]').forEach((inp) => {
+      inp.onchange = async () => {
+        const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return;
+        const lab = inp.closest('label'); lab.classList.add('busy');
+        try {
+          const { img, url } = await loadImage(f);
+          const cv = drawScaled(img, img.naturalWidth, img.naturalHeight, 800); URL.revokeObjectURL(url);
+          const dataUrl = cv.toDataURL('image/jpeg', 0.78); cv.width = cv.height = 0;
+          const out = await api('inspPicture', { key: inp.dataset.pickey, image: dataUrl });
+          S.settings.inspCatalog = JSON.stringify(out.catalog); saveCache();
+          if (out.id) { S.picMem[out.id] = dataUrl; idb.put('pics', { id: out.id, data: dataUrl }).catch(() => {}); }
+          toast('Picture saved'); renderInspSettings();
+        } catch (e) { toast(e.message, { bad: true }); lab.classList.remove('busy'); }
+      };
+    });
+    $$('[data-unpic]').forEach((b) => { b.onclick = async () => {
+      if (!confirm('Go back to the drawing for this one?')) return;
+      try { const out = await api('inspPicture', { key: b.dataset.unpic, image: '' }); S.settings.inspCatalog = JSON.stringify(out.catalog); saveCache(); toast('Back to the drawing'); renderInspSettings(); }
+      catch (e) { toast(e.message, { bad: true }); }
+    }; });
+    $$('[data-hide]').forEach((b) => { b.onclick = () => { const cat = inspCatalog(); const id = b.dataset.hide; const i = cat.hidden.indexOf(id); if (i >= 0) cat.hidden.splice(i, 1); else cat.hidden.push(id); saveCat(cat, i >= 0 ? 'Shown at inspections' : 'Hidden at inspections'); }; });
+    $$('[data-del]').forEach((b) => { b.onclick = () => { if (!confirm('Delete this service from the list?')) return; const cat = inspCatalog(); cat.custom = cat.custom.filter((x) => x.id !== b.dataset.del); saveCat(cat, 'Service deleted'); }; });
+    const editor = (kind, v) => {
+      const isNew = !v;
+      v = v || { id: 'own' + Date.now().toString(36), name: '', line: '', scope: '' };
+      const def = kind === 'svc' ? INSP_SERVICES.find((x) => x.id === v.id) : INSP_FINDINGS.find((x) => x.id === v.id);
+      const tokens = def && def.opts ? '<p class="muted small" style="margin:6px 0 0">Keep the words in {curly brackets}: they fill in from your taps — ' +
+        esc(['{size} attic size'].concat(def.opts.map((o) => ({ type: '{type} insulation type', r: '{r} R-value', qty: '{qty} how many', act: '{act} Replace/Repair', animal: '{animal} animal', method: '' })[o.k]).filter(Boolean)).join(', ')) + '.</p>' : '';
+      const m = openModal(isNew ? 'Add a service' : 'Edit wording', '<form id="ipsform">' +
+        (kind === 'svc' ? '<label class="f">Name<input name="name" value="' + esc(v.name) + '" required autocomplete="off"></label>' +
+          '<label class="f" style="margin-top:10px">Customer line <span class="hint">shown on the card</span><textarea name="line" rows="2">' + esc(v.line) + '</textarea></label>' +
+          '<label class="f" style="margin-top:10px">Wording in the scope' + (v.id === 'excl' ? ' (door + cameras)' : '') + '<textarea name="scope" rows="3">' + esc(v.scope) + '</textarea></label>' +
+          (v.id === 'excl' ? '<label class="f" style="margin-top:10px">Wording in the scope (seal only)<textarea name="scope2" rows="3">' + esc(v.scope2) + '</textarea></label>' : '') + tokens
+        : '<label class="f">Finding<input name="label" value="' + esc(v.label) + '" required autocomplete="off"></label>') +
+        '<p class="err" id="ipserr"></p><div class="row" style="margin-top:12px"><button class="btn primary">Save</button><button type="button" class="btn" data-close>Cancel</button>' +
+        (def ? '<span class="spacer"></span><button type="button" class="btn link" id="ipsreset">Back to the original wording</button>' : '') + '</div></form>');
+      const f = $('#ipsform', m);
+      const rs = $('#ipsreset', m);
+      if (rs) rs.onclick = () => { const cat = inspCatalog(); delete cat.items[v.id]; closeModal(); saveCat(cat, 'Original wording back'); };
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        const cat = inspCatalog();
+        if (kind === 'find') { cat.items[v.id] = { label: f.label.value.trim() }; }
+        else {
+          const vals = { name: f.name.value.trim(), line: f.line.value.trim(), scope: f.scope.value.trim() };
+          if (f.scope2) vals.scope2 = f.scope2.value.trim();
+          if (!vals.name) { $('#ipserr', m).textContent = 'Give it a name.'; return; }
+          if (v.own || isNew) { cat.custom = cat.custom.filter((x) => x.id !== v.id); cat.custom.push(Object.assign({ id: v.id }, vals, { scope: vals.scope || vals.name })); }
+          else cat.items[v.id] = vals;
+        }
+        closeModal(); saveCat(cat, isNew ? 'Service added' : 'Wording saved');
+      };
+    };
+    $('#ips-add').onclick = () => editor('svc', null);
+    $$('[data-edit]').forEach((b) => { b.onclick = () => { const [kind, id] = b.dataset.edit.split('|'); const list = kind === 'svc' ? L.services : L.findings; editor(kind, list.find((x) => x.id === id)); }; });
+  }
+
   function render() {
     if (!S.pin || !S.user) return renderLogin();
     const h = location.hash.replace(/^#\/?/, '');
     const p = h.split('/');
     if (p[0] === 'customers') return renderCustomers();
     if (p[0] === 'calendar') return renderCalendar();
-    if (p[0] === 'settings') return renderSettings();
+    if (p[0] === 'settings') return p[1] === 'inspection' ? renderInspSettings() : renderSettings();
+    if (p[0] === 'inspect') return p[1] ? renderInspect(p[1]) : renderInspectList();
+    S.inspecting = false;
     if (p[0] === 'new') return renderCustomerForm('');
     if (p[0] === 'c' && p[1]) {
       if (p[2] === 'edit') return renderCustomerForm(p[1]);

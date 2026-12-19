@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AtticSafe Inspect</title>
+<meta name="theme-color" content="#003e60">
+<link rel="manifest" href="manifest-inspect.webmanifest">
+<link rel="icon" href="icons/inspect-192.png">
+<link rel="apple-touch-icon" href="icons/inspect-apple-touch.png">
+<script>
+  // Opened from the "Inspect" home-screen icon: go straight to Inspection mode.
+  var standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone;
+  if (standalone || /[?&]go=1/.test(location.search)) location.replace('./#/inspect');
+</script>
+<style>
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f3f6f8; color: #14212b; }
+  main { max-width: 520px; margin: 0 auto; padding: 32px 20px; }
+  .head { display: flex; align-items: center; gap: 14px; }
+  .head img { width: 64px; height: 64px; border-radius: 14px; }
+  h1 { margin: 0; font-size: 24px; color: #003e60; }
+  ol { line-height: 1.6; padding-left: 22px; font-size: 16px; }
+  a.btn { display: inline-flex; align-items: center; justify-content: center; height: 52px; padding: 0 22px; border-radius: 12px; background: #78bc61; color: #10290a; font-weight: 800; text-decoration: none; font-size: 17px; }
+  .muted { color: #55636f; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="head"><img src="icons/inspect-192.png" alt=""><h1>AtticSafe Inspect</h1></div>
+  <p>Put Inspection mode on your phone's home screen as its own icon:</p>
+  <ol>
+    <li>On Android in Chrome, tap the <b>⋮</b> menu, then <b>Add to Home screen</b> (or <b>Install app</b>).</li>
+    <li>On iPhone in Safari, tap <b>Share</b>, then <b>Add to Home Screen</b>.</li>
+    <li>Open it from the new <b>Inspect</b> icon. It uses the same sign-in as the CRM.</li>
+  </ol>
+  <p><a class="btn" href="./#/inspect">Open Inspection mode now</a></p>
+  <p class="muted">Everything you do in Inspection mode is part of the CRM, so nothing needs syncing between the two.</p>
+</main>
+</body>
+</html>

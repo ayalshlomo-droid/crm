@@ -1,0 +1,17 @@
+{
+  "name": "AtticSafe Inspect",
+  "short_name": "Inspect",
+  "description": "AtticSafe Inspection mode: findings, services, scope and price at the customer's house.",
+  "id": "./inspect.html",
+  "start_url": "./inspect.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f6f8",
+  "theme_color": "#003e60",
+  "orientation": "portrait",
+  "icons": [
+    { "src": "icons/inspect-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/inspect-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/inspect-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
