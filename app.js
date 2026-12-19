@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.0.1';
+  const APP_VERSION = '2.0.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1802,6 +1802,7 @@
     S.signRecs[ag.id] = ag;
     const upd = { id: j.id, customerId: c.id };
     upd[kind === 'report' ? 'reportId' : 'agreementId'] = ag.id;
+    upd[kind === 'report' ? 'reportPay' : 'agreementPay'] = opts && opts.payAfter === false ? 'off' : ''; // Pay Now after signing
     const out = await api('saveJob', { job: upd, quiet: true });
     Object.assign(j, out.job); saveCache();
     await offP;
@@ -1929,8 +1930,8 @@
       const built = await buildAgreement(c, j);
       if (what === 'preview') { openPdf(built.bytes, 'Service Agreement - ' + c.name + '.pdf'); return; }
       btn.textContent = 'Sending…';
-      const ag = await createSignDoc(c, j, 'agreement', built);
-      noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + (choice && choice.pay ? ', with the deposit payment link' : '') + ')' : ''));
+      const ag = await createSignDoc(c, j, 'agreement', built, { payAfter: !choice || choice.after });
+      noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + (choice && choice.pay ? ', with the deposit payment link' : '') + ')' : '') + (choice && !choice.after ? ' · no Pay Now after signing' : ''));
       if (c.email) { await emailAgreement(c, j, ag.id, choice && choice.pay); toast('Agreement emailed to ' + c.email + (choice && choice.pay ? ' with the deposit link' : '')); if ($('#pay-body')) drawPays(c, j); }
       else toast('Agreement ready — no email saved, so copy the link or tap “Sign on this phone”.');
       drawDocs(c, j); // the new agreement is already known, so there's no need to reload every agreement
@@ -1957,6 +1958,7 @@
       (coList(j).some((o) => o.signedAt) ? '<p class="small" style="margin:8px 0 0">Includes ' + coList(j).filter((o) => o.signedAt).map((o) => 'change order #' + o.no + ' (' + esc(plusMoney(o.price)) + ')').join(', ') + ' — listed in the report.</p>' : '') +
       (coList(j).some((o) => !o.signedAt) ? '<p class="small warn-text" style="margin:8px 0 0">' + coList(j).filter((o) => !o.signedAt).map((o) => 'Change order #' + o.no).join(', ') + ' is not signed yet, so it is not in the total.</p>' : '') +
       '<p class="muted small">Prices come from the job. Change them on the job card if needed.</p>' +
+      (balDue(c, j) > 0 ? '<label class="check"><input type="checkbox" name="payafter" checked><span>Show <b>Pay Now</b> after they sign (' + esc(money(balDue(c, j))) + ' balance)<br><span class="muted small">On the thank-you page right after they submit</span></span></label>' : '') +
       (c.email && balDue(c, j) > 0 ? '<label class="check" style="margin-top:4px"><input type="checkbox" name="paynow"><span>Add the <b>Pay now</b> button for the balance (' + esc(money(balDue(c, j))) + ') — card, Zelle or check<br><span class="muted small">Only in the emailed report.</span></span></label>' : '') +
       '<fieldset class="askrev" id="askrev"><legend>Ask the customer for a Google review?</legend>' +
         '<label class="check"><input type="radio" name="rev" value="yes"><span>Yes — add the review link</span></label>' +
@@ -1997,7 +1999,7 @@
         if (mode === 'preview') { openPdf(built.bytes, 'Completion Report - ' + c.name + '.pdf'); return; }
         if ($('#ph-body')) drawPhotos(c, j); // the photos now show "Customer sees"
         btn.textContent = 'Sending…';
-        const ag = await createSignDoc(c, j, 'report', built, { reviewUrl: askReview ? ((S.settings || {}).reviewRequestUrl || '') : '' });
+        const ag = await createSignDoc(c, j, 'report', built, { reviewUrl: askReview ? ((S.settings || {}).reviewRequestUrl || '') : '', payAfter: !f.payafter || f.payafter.checked });
         noteLater(c.id, j.id, 'doc', 'Completion report sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') + (askReview ? ' · with the Google review link' : ' · no review link'));
         if (askReview && mode === 'now' && !j.reviewAt) api('saveJob', { job: { id: j.id, customerId: c.id, reviewAt: true }, quiet: true }).then((o) => { Object.assign(j, o.job); saveCache(); }).catch(() => {});
         // The CRM sends this email itself, so the photo link is a real "click here" link (links inside the PDF can't be tapped on the signing page).
@@ -2142,6 +2144,7 @@
         '<label class="check"><input type="checkbox" name="sign"' + (draft.sign === false ? '' : ' checked') + '><span>Add the <b>Approve &amp; Sign</b> button (makes the service agreement)</span></label>' +
         // "Pay now" for the deposit: card (Square), Zelle or check on the customer's payment page.
         '<label class="check"><input type="checkbox" name="paynow"' + (draft.paynow ? ' checked' : '') + '><span>Add the <b>Pay now</b> button for the deposit (card, Zelle or check)</span></label>' +
+        '<label class="check"><input type="checkbox" name="payafter"' + (draft.payafter === false ? '' : ' checked') + '><span>Show <b>Pay Now</b> after they sign the agreement<br><span class="muted small">On the thank-you page right after they submit</span></span></label>' +
         '<label class="check"><input type="checkbox" name="fin"' + (draft.fin === false ? '' : ' checked') + '><span>Include the financing link</span></label>' +
         '<label class="check" id="pphotos-row" hidden><input type="checkbox" name="photos"' + (draft.photos === false ? '' : ' checked') + '><span id="pphotos-lbl">Include the inspection photos</span></label>' +
         '<div class="row"><button type="button" class="btn" id="pagree">Preview agreement</button><span class="spacer"></span><button class="btn primary" id="psend">Send proposal</button></div>' +
@@ -2200,7 +2203,7 @@
     })();
     const saveDraft = () => {
       if (f.dataset.sent === '1') return;
-      const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked, photos: f.photos.checked, paynow: f.paynow.checked };
+      const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked, photos: f.photos.checked, paynow: f.paynow.checked, payafter: f.payafter.checked };
       try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
     };
     let dt; f.addEventListener('input', (e) => { f.dataset.dirty = '1'; if (e.target === f.price || e.target === f.deposit) foot(); clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
@@ -2244,7 +2247,7 @@
         Object.assign(j, js.job);
         // The agreement and the photos are prepared at the same time (each used to wait for the one before it).
         btn.textContent = 'Preparing…';
-        const agP = f.sign.checked ? buildAgreement(c, j).then((built) => createSignDoc(c, j, 'agreement', built)) : Promise.resolve(null);
+        const agP = f.sign.checked ? buildAgreement(c, j).then((built) => createSignDoc(c, j, 'agreement', built, { payAfter: f.payafter.checked })) : Promise.resolve(null);
         const phP = withPhotos() ? (async () => {
           const ps = S.photos[j.photoJobId];
           // The customer's photo page shows only photos marked "Customer sees", so the inspection photos get marked.
@@ -2368,12 +2371,13 @@
       const m = openModal('Send the service agreement',
         '<form id="saform"><p style="margin:0 0 12px">Email it to <b>' + esc(c.email) + '</b> to sign on their phone.</p>' +
         (warn ? '<p class="warn-text small" style="margin:0 0 10px">' + esc(warn) + '</p>' : '') +
-        (dep > 0 ? '<label class="check"><input type="checkbox" name="pay"><span>Include a link to pay the deposit (' + esc(money(dep)) + ')<br><span class="muted small">Card, Zelle or check</span></span></label>'
+        (dep > 0 ? '<label class="check"><input type="checkbox" name="pay"><span>Include a link to pay the deposit (' + esc(money(dep)) + ') in the email<br><span class="muted small">Card, Zelle or check</span></span></label>' +
+          '<label class="check"><input type="checkbox" name="payafter" checked><span>Show <b>Pay Now</b> after they sign (' + esc(money(dep)) + ' deposit)<br><span class="muted small">On the thank-you page right after they submit</span></span></label>'
           : '<p class="muted small" style="margin:0">No deposit on this job, so no payment link.</p>') +
         '<div class="row" style="margin-top:14px"><button class="btn primary" id="sasend">Send</button><button type="button" class="btn" id="sacancel">Cancel</button></div></form>');
       const f = $('#saform', m);
       $('#sacancel', m).onclick = () => { closeModal(); resolve(null); };
-      f.onsubmit = (e) => { e.preventDefault(); const pay = !!(f.pay && f.pay.checked); closeModal(); resolve({ pay }); };
+      f.onsubmit = (e) => { e.preventDefault(); const pay = !!(f.pay && f.pay.checked); const after = !f.payafter || f.payafter.checked; closeModal(); resolve({ pay, after }); };
     });
   }
   // Emails the signing link; with pay, the email also gets the deposit's "Pay now" box.
@@ -3278,7 +3282,7 @@
           await saveIt(true);
           const built = await buildAgreement(c, j);
           btn.textContent = 'Sending…';
-          const ag = await createSignDoc(c, j, 'agreement', built);
+          const ag = await createSignDoc(c, j, 'agreement', built, { payAfter: !choice || choice.after });
           j.agreementId = ag.id;
           let emailed = false;
           if (c.email) { await emailAgreement(c, j, ag.id, choice && choice.pay); emailed = true; }
