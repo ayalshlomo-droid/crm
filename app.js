@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.3';
+  const APP_VERSION = '1.9.4';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2566,7 +2566,7 @@
       scope: 'Top off the existing insulation with blown-in {type} to {r}{size} (no removal).' },
     { id: 'fg', icon: 'layers', name: 'Install blown fiberglass', line: 'Brings the attic up to modern insulation levels.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in fiberglass insulation to {r}{size}.' },
     { id: 'cel', icon: 'layers', name: 'Install blown cellulose', line: 'Dense insulation that also helps block air movement.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in cellulose insulation to {r}{size}.' },
-    { id: 'batt', icon: 'layers', name: 'Install batt fiberglass', line: 'Insulation rolls fitted between the framing.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install fiberglass batt insulation to {r}{size}.' },
+    { id: 'batt', icon: 'layers', name: 'Install batt fiberglass', line: 'Insulation rolls fitted between the framing.', opts: [{ k: 'r', label: 'R-value', c: ['R-15', 'R-22'].concat(INSP_R) }], scope: 'Install fiberglass batt insulation to {r}{size}.' },
     { id: 'duct', icon: 'pipe', name: 'Duct replacing or fixing', line: 'Leaky or damaged ducts waste the air you pay to cool and heat.', opts: [{ k: 'act', label: 'Work', c: ['Replace', 'Repair'] }], scope: '{act} and seal damaged ductwork.' },
     { id: 'dclean', icon: 'pipe', name: 'Duct cleaning', line: 'Removes dust and debris from the air you breathe.', scope: 'Clean the HVAC duct system.' },
     { id: 'solar', icon: 'sun', name: 'Solar fan install', line: 'Pulls hot air out of the attic using free solar power.', opts: [{ k: 'qty', label: 'How many', c: ['1', '2', '3', '4'] }], scope: 'Install {qty} solar-powered attic fan(s).' },
