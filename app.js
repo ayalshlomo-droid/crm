@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.7.1';
+  const APP_VERSION = '1.7.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -81,6 +81,8 @@
     return zip ? zip[1] : '';
   }
   const mapUrl = (addr) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(addr);
+  // Zillow's own address search: goes straight to the house page when Zillow knows the address.
+  const zillowUrl = (addr) => 'https://www.zillow.com/homes/' + encodeURIComponent(String(addr).trim().replace(/\s+/g, '-')).replace(/%2C/g, ',') + '_rb/';
   const telUrl = (p) => 'tel:' + String(p).replace(/[^\d+]/g, '');
   const firstPhone = (p) => { const m = /(\+?1?[\s.-]?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})/.exec(p || ''); return m ? m[1] : ''; };
   function prettyPhone(p) {
@@ -464,7 +466,7 @@
       '<a class="back" href="#/board">← Board</a>' +
       '<section class="card cust-head">' +
         '<div style="min-width:240px;flex:1 1 320px"><h1>' + esc(c.name) + '</h1>' +
-          '<div class="meta">' + (c.address ? esc(c.address) + ' · <a href="' + esc(mapUrl(c.address)) + '" target="_blank" rel="noopener">Map</a>' +
+          '<div class="meta">' + (c.address ? esc(c.address) + ' · <a href="' + esc(mapUrl(c.address)) + '" target="_blank" rel="noopener">Map</a> · <a href="' + esc(zillowUrl(c.address)) + '" target="_blank" rel="noopener" id="zillow">Zillow</a>' +
             (c.driveMin ? ' · <span class="drive" title="From home, without traffic">🚗 ' + esc(driveLabel(c.driveMin)) + (c.driveMi ? ' · ' + esc(c.driveMi) + ' mi' : '') + '</span>' : ' · <button type="button" class="btn link" id="getdrive">Get drive time</button>')
             : '<span>No address yet</span>') + '</div>' +
           '<div class="meta">' + [c.phone ? esc(c.phone.length > 20 ? c.phone : prettyPhone(c.phone)) : '', c.email ? esc(c.email) : '', c.source ? 'Came from: ' + esc(c.source) : '', c.owner ? 'Handled by: ' + esc(userName(c.owner)) : ''].filter(Boolean).join(' · ') + '</div>' +
