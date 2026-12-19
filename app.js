@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.7.3';
+  const APP_VERSION = '1.7.4';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -698,6 +698,7 @@
           'Date: ' + (j && j.inspectionAt ? longDate(j.inspectionAt) : '[date]') + '\nTime: ' + (j && j.inspectionAt ? timeOf(j.inspectionAt) : '[time]') +
           '\nAddress: ' + (c.address || '[address]') + '\n\n' +
           'Please make sure we can get to the attic opening (for example, clear the closet or the spot in the garage under it), and keep pets away from that area while we work.\n\n' +
+          'Want to get to know us before we arrive? Here is what our customers say:\n[Google reviews]\n\n' +
           'If you need to change the time, just reply to this email or call us at ' + PHONE + '.\n\nSee you soon!',
       }),
     },
@@ -760,6 +761,7 @@
         : '<label class="f" style="margin-top:12px">Template<select name="tpl">' + Object.keys(TEMPLATES).map((k) => '<option value="' + k + '"' + ((opts.template || 'blank') === k ? ' selected' : '') + '>' + esc(TEMPLATES[k].name) + '</option>').join('') + '</select></label>' +
           '<label class="f" style="margin-top:12px">Subject<input name="subject" value="' + esc(start.subject) + '" autocomplete="off"></label>') +
       '<label class="f" style="margin-top:12px">Message<textarea name="body" rows="12" style="min-height:240px">' + esc(start.body) + '</textarea></label>' +
+      '<p class="muted small" style="margin:8px 0 0">[Google reviews] turns into a “★★★★★ Read our Google reviews” link. Delete that line to leave it out.</p>' +
       '<p class="muted small" style="margin:8px 0 0">Sent from <b>atticsafe@gmail.com</b>. Your signature is added at the end: “Best regards, ' + esc(S.user.display || S.user.name) + ' · Attic Safe · ' + PHONE + '”.</p>' +
       '<p class="err" id="merr"></p>' +
       '<div class="row"><button class="btn primary" id="msend">Send email</button><button type="button" class="btn" data-close>Cancel</button></div></form>';
