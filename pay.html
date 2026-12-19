@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pay Attic Safe</title>
+<meta name="theme-color" content="#003e60">
+<meta name="robots" content="noindex">
+<link rel="icon" href="icons/crm-192.png">
+<script src="config.js"></script>
+<style>
+  :root { --navy: #003e60; --green: #78bc61; --muted: #55636f; --line: #dde3e8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f3f6f8; color: #14212b; }
+  main { max-width: 520px; margin: 0 auto; padding: 22px 16px 40px; }
+  .logo { display: block; width: 150px; height: auto; margin: 4px auto 18px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin: 0 0 14px; }
+  h1 { margin: 0 0 4px; font-size: 21px; color: var(--navy); }
+  .muted { color: var(--muted); font-size: 15px; line-height: 1.45; }
+  .amount { font-size: 38px; font-weight: 800; color: var(--navy); margin: 10px 0 2px; letter-spacing: -.5px; }
+  h2 { margin: 0 0 4px; font-size: 18px; color: var(--navy); display: flex; align-items: center; gap: 8px; }
+  .tag { font-size: 12px; font-weight: 800; padding: 3px 8px; border-radius: 20px; background: #e9f5e3; color: #2f6b1c; }
+  .btn { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 54px; border-radius: 12px; border: 0; font: inherit; font-size: 17px; font-weight: 800; text-decoration: none; cursor: pointer; }
+  .btn.card-pay { background: var(--navy); color: #fff; margin-top: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 11px 0; border-top: 1px solid #eef1f4; }
+  .row:first-of-type { border-top: 0; }
+  .row .k { font-size: 13px; color: var(--muted); }
+  .row .v { font-size: 17px; font-weight: 700; word-break: break-word; }
+  .row > div { flex: 1; min-width: 0; }
+  .copy { flex-shrink: 0; min-width: 76px; height: 40px; border-radius: 10px; border: 2px solid var(--navy); background: #fff; color: var(--navy); font: inherit; font-weight: 700; cursor: pointer; }
+  .copy.done { background: var(--green); border-color: var(--green); color: #10290a; }
+  .qr { display: block; width: 220px; max-width: 70%; height: auto; margin: 10px auto 4px; border-radius: 10px; }
+  .warn { background: #fff8ec; border: 1px solid #f0d9ae; border-radius: 10px; padding: 10px 12px; font-size: 14px; color: #6b4a12; margin-top: 10px; }
+  .paid { text-align: center; }
+  .paid .check { width: 64px; height: 64px; border-radius: 50%; background: var(--green); color: #fff; display: flex; align-items: center; justify-content: center; margin: 4px auto 12px; font-size: 34px; font-weight: 800; }
+  .test { background: #fff3cd; border: 1px solid #f0d68a; color: #6b5200; border-radius: 10px; padding: 8px 12px; font-size: 13px; margin: 0 0 12px; text-align: center; }
+  .foot { text-align: center; font-size: 14px; color: var(--muted); margin-top: 18px; }
+  .foot a { color: var(--navy); font-weight: 700; }
+</style>
+</head>
+<body>
+<main id="app"><img class="logo" src="brand/logo.png" alt="Attic Safe"><div class="card"><p class="muted">Loading…</p></div></main>
+<script>
+(function () {
+  var app = document.getElementById('app');
+  var id = (location.hash || '').replace('#', '');
+  var cameBack = /[?&]paid=1/.test(location.search);
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var money = function (n) { n = Number(n) || 0; return '$' + n.toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); };
+  var head = '<img class="logo" src="brand/logo.png" alt="Attic Safe">';
+  function show(html) { app.innerHTML = head + html; }
+  function load(tries) {
+    var api = window.CRM_CONFIG && window.CRM_CONFIG.API_URL;
+    if (!id || !api) { show('<div class="card"><h1>Link not found</h1><p class="muted">Please check the link in your email, or call us.</p></div>'); return; }
+    fetch(api, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ action: 'payInfo', id: id }) })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d.ok) { show('<div class="card"><h1>Link not found</h1><p class="muted">This payment link is no longer active. Please call us if you have a question.</p></div>'); return; }
+        // Back from Square: the payment can take a few seconds to show up.
+        if (cameBack && d.pay.status !== 'paid' && tries < 6) { show('<div class="card paid"><h1>Confirming your payment…</h1><p class="muted">One moment please.</p></div>'); setTimeout(function () { load(tries + 1); }, 2500); return; }
+        render(d);
+      })
+      .catch(function () { show('<div class="card"><h1>No connection</h1><p class="muted">Please check your internet and open the link again.</p></div>'); });
+  }
+  function render(d) {
+    var p = d.pay;
+    // Short: banks limit the Zelle memo. The job number is enough for us to match it.
+    var memo = 'AtticSafe ' + (p.jobNo ? p.jobNo + ' ' : (p.address ? p.address.split(',')[0] + ' ' : '')) + p.what;
+    var foot = '<p class="foot">Questions? Call us at <a href="tel:' + esc(String(d.phone || '').replace(/[^\d+]/g, '')) + '">' + esc(d.phone) + '</a></p>';
+    if (p.status === 'paid') {
+      var how = { square: 'card', card: 'card', check: 'check', zelle: 'Zelle', cash: 'cash' }[p.method] || '';
+      show('<div class="card paid"><div class="check">✓</div><h1>Thank you' + (p.first ? ', ' + esc(p.first) : '') + '!</h1>' +
+        '<p class="muted">Your ' + esc(p.what.toLowerCase()) + ' of <b>' + money(p.amount) + '</b> is paid' + (how ? ' by ' + how : '') + '.' +
+        (p.method === 'square' ? ' Square emailed you a receipt.' : '') + '</p></div>' + foot);
+      return;
+    }
+    var html = (p.test ? '<div class="test">TEST MODE — no real money is charged.</div>' : '') +
+      '<div class="card"><h1>' + (p.first ? 'Hi ' + esc(p.first) + ',' : 'Attic Safe') + '</h1>' +
+      '<p class="muted">' + esc(p.what) + ' for the attic work' + (p.address ? ' at ' + esc(p.address) : '') + '</p>' +
+      '<div class="amount">' + money(p.amount) + '</div><p class="muted">Choose how you’d like to pay:</p></div>';
+    if (p.card) html += '<div class="card"><h2>Pay by card</h2><p class="muted">Credit or debit card, Apple Pay or Google Pay, on Square’s secure page.</p>' +
+      '<a class="btn card-pay" id="cardpay" href="' + esc(p.card) + '">Pay ' + money(p.amount) + ' by card</a></div>';
+    if (d.zelle && d.zelle.tag) html += '<div class="card"><h2>Pay by Zelle <span class="tag">No fee</span></h2>' +
+      '<p class="muted">Open your bank’s app, choose Zelle, and send to:</p>' +
+      '<div class="row"><div><div class="k">Zelle tag</div><div class="v">' + esc(d.zelle.tag) + '</div></div><button class="copy" data-copy="' + esc(d.zelle.tag) + '">Copy</button></div>' +
+      '<div class="row"><div><div class="k">Amount</div><div class="v">' + money(p.amount) + '</div></div><button class="copy" data-copy="' + esc(String(p.amount)) + '">Copy</button></div>' +
+      '<div class="row"><div><div class="k">Memo</div><div class="v" style="font-size:15px">' + esc(memo) + '</div></div><button class="copy" data-copy="' + esc(memo) + '">Copy</button></div>' +
+      (d.zelle.name ? '<div class="warn">Before you send, make sure the name shows <b>' + esc(d.zelle.name) + '</b>.</div>' : '') +
+      '<p class="muted" style="text-align:center;margin:14px 0 0">Or scan this code in your bank’s app:</p><img class="qr" src="brand/zelle-qr.png" alt="Zelle QR code for Attic Safe"></div>';
+    if (d.checkTo) html += '<div class="card"><h2>Pay by check <span class="tag">No fee</span></h2><p class="muted">Make the check payable to <b>' + esc(d.checkTo) + '</b> and hand it to us at the job.</p></div>';
+    show(html + foot);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-copy]'), function (b) {
+      b.onclick = function () {
+        var t = b.getAttribute('data-copy');
+        var ok = function () { b.textContent = 'Copied'; b.classList.add('done'); setTimeout(function () { b.textContent = 'Copy'; b.classList.remove('done'); }, 1800); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, function () { window.prompt('Copy this:', t); });
+        else window.prompt('Copy this:', t);
+      };
+    });
+  }
+  load(0);
+})();
+</script>
+</body>
+</html>

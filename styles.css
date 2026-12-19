@@ -523,3 +523,24 @@ label.btn.busy { opacity: .5; pointer-events: none; }
 /* Inspection footer: a quiet "Save to CRM only" under the two send buttons */
 .ip-save-link { display: block; width: 100%; margin-top: 6px; height: 40px; border: 0; background: transparent; color: var(--navy); font: inherit; font-size: 15px; font-weight: 700; text-decoration: underline; cursor: pointer; }
 .ip-foot2 .btn { font-size: 15px; padding: 0 8px; line-height: 1.15; white-space: normal; }
+
+/* ================= Payments ================= */
+.paysum { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 10px 12px; background: #f4f7f9; border-radius: 10px; font-size: 15px; margin-bottom: 6px; }
+.paysum b { color: var(--navy); }
+.paysum .ok { color: var(--green-text); font-weight: 800; }
+.paychip { font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 20px; white-space: nowrap; }
+.paychip.test { background: #fff3cd; color: #6b5200; }
+.paychip.live { background: #e9f5e3; color: #2f6b1c; }
+.paychip.off { background: #eef1f4; color: var(--muted); }
+.payfs { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.payfs legend { font-weight: 700; font-size: 14px; color: var(--navy); margin-bottom: 6px; padding: 0; }
+.paymeths { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.paymeth { position: relative; display: block; }
+.paymeth input { position: absolute; opacity: 0; pointer-events: none; }
+.paymeth span { display: flex; align-items: center; justify-content: center; min-height: 46px; border: 2px solid #c6d0d8; border-radius: 10px; font-weight: 700; color: var(--navy); cursor: pointer; text-align: center; padding: 0 6px; font-size: 15px; }
+.paymeth input:checked + span { background: var(--navy); border-color: var(--navy); color: #fff; }
+.paymeth input:focus-visible + span { outline: 3px solid var(--green); outline-offset: 2px; }
+.paylink input { width: 100%; box-sizing: border-box; height: 42px; border: 1px solid #c6d0d8; border-radius: 10px; padding: 0 10px; font-size: 14px; }
+.ok-text { color: var(--green-text); font-weight: 700; }
+.pv-pay { border: 2px solid var(--navy); border-radius: 10px; padding: 14px; text-align: center; margin: 16px 0; }
+.pv-pay .pv-btn { margin-top: 10px; }

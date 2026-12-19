@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.7';
+  const APP_VERSION = '2.0.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -590,6 +590,7 @@
         '</section>' +
         (cur && cur.stage !== 'lost' ? workDaysHtml(cur) : '') +
         (cur ? docsSectionHtml() : '') +
+        (cur && cur.stage !== 'lost' ? '<section class="card" id="pay-card"><div class="row"><h2>Payments</h2><span class="spacer"></span><span id="pay-mode"></span></div><div id="pay-body" style="margin-top:10px"><div class="muted small">Loading…</div></div></section>' : '') +
         (cur ? photoSectionHtml(cur) : '') +
         '<section class="card"><div class="row"><h2>Emails</h2><span class="muted small">with this customer, from atticsafe@gmail.com</span><span class="spacer"></span><button type="button" class="btn" id="cemail2">Write email</button></div>' +
           '<div id="emails" style="margin-top:12px"><div class="muted small">Loading…</div></div></section>' +
@@ -674,6 +675,7 @@
     loadEmails(c);
     if (cur) loadPhotos(c, cur);
     if (cur) loadDocs(c, cur);
+    if (cur && cur.stage !== 'lost') loadPays(c, cur);
     if (cur && cur.stage !== 'lost') drawWorkDays(c, cur);
     loadTexts(c);
     $('#cdelete').onclick = () => deleteCustomerFlow(c);
@@ -1918,15 +1920,18 @@
     if (!String(j.scope || '').trim()) { toast('Add the scope of work on the job first (and save it).', { bad: true }); return; }
     const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the agreement has the right details.', { bad: true }); return; }
     if (what !== 'preview' && !(await ensureMySig())) return;
+    const oldSent = id && S.signRecs[id] && S.signRecs[id].status === 'sent';
+    let choice = null;
+    if (what !== 'preview' && c.email) { choice = await askSendAgreement(c, j, oldSent ? 'The agreement sent before will stop working.' : ''); if (!choice) return; }
+    else if (what !== 'preview' && oldSent && !confirm('Make a new agreement? The old signing link will stop working.')) return;
     const label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
     try {
       const built = await buildAgreement(c, j);
       if (what === 'preview') { openPdf(built.bytes, 'Service Agreement - ' + c.name + '.pdf'); return; }
-      if (id && S.signRecs[id] && S.signRecs[id].status === 'sent' && !confirm('Make a new agreement? The old signing link will stop working.')) return;
       btn.textContent = 'Sending…';
       const ag = await createSignDoc(c, j, 'agreement', built);
-      noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + ')' : ''));
-      if (c.email) { const em = await sapi('emailLink', { id: ag.id }); if (em.agreement) S.signRecs[ag.id] = em.agreement; toast('Agreement emailed to ' + c.email); }
+      noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + (choice && choice.pay ? ', with the deposit payment link' : '') + ')' : ''));
+      if (c.email) { await emailAgreement(c, j, ag.id, choice && choice.pay); toast('Agreement emailed to ' + c.email + (choice && choice.pay ? ' with the deposit link' : '')); if ($('#pay-body')) drawPays(c, j); }
       else toast('Agreement ready — no email saved, so copy the link or tap “Sign on this phone”.');
       drawDocs(c, j); // the new agreement is already known, so there's no need to reload every agreement
     } catch (e) { toast(e.message, { bad: true }); }
@@ -1952,6 +1957,7 @@
       (coList(j).some((o) => o.signedAt) ? '<p class="small" style="margin:8px 0 0">Includes ' + coList(j).filter((o) => o.signedAt).map((o) => 'change order #' + o.no + ' (' + esc(plusMoney(o.price)) + ')').join(', ') + ' — listed in the report.</p>' : '') +
       (coList(j).some((o) => !o.signedAt) ? '<p class="small warn-text" style="margin:8px 0 0">' + coList(j).filter((o) => !o.signedAt).map((o) => 'Change order #' + o.no).join(', ') + ' is not signed yet, so it is not in the total.</p>' : '') +
       '<p class="muted small">Prices come from the job. Change them on the job card if needed.</p>' +
+      (c.email && balDue(c, j) > 0 ? '<label class="check" style="margin-top:4px"><input type="checkbox" name="paynow"><span>Add the <b>Pay now</b> button for the balance (' + esc(money(balDue(c, j))) + ') — card, Zelle or check<br><span class="muted small">Only in the emailed report.</span></span></label>' : '') +
       '<fieldset class="askrev" id="askrev"><legend>Ask the customer for a Google review?</legend>' +
         '<label class="check"><input type="radio" name="rev" value="yes"><span>Yes — add the review link</span></label>' +
         '<label class="check"><input type="radio" name="rev" value="no"><span>No — leave it out</span></label>' +
@@ -1996,7 +2002,16 @@
         if (askReview && mode === 'now' && !j.reviewAt) api('saveJob', { job: { id: j.id, customerId: c.id, reviewAt: true }, quiet: true }).then((o) => { Object.assign(j, o.job); saveCache(); }).catch(() => {});
         // The CRM sends this email itself, so the photo link is a real "click here" link (links inside the PDF can't be tapped on the signing page).
         if (mode === 'email') {
-          const sr = await api('sendReport', { customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '', askReview });
+          let pay = {};
+          if (f.paynow && f.paynow.checked) {
+            const amt = balDue(c, j);
+            const pr = await api('requestPayment', { customerId: c.id, jobId: j.id, kind: 'balance', amount: amt, payBase: payUrlBase(), log: false });
+            pay = { payLink: payLinkOf(pr.payment), payAmount: amt, payWhat: 'Balance due' };
+            if (pr.squareError) toast('The card option isn’t on this one (' + pr.squareError + '). Zelle and check still are.', { bad: true });
+            const l = S.pays[c.id] || (S.pays[c.id] = []); if (!l.some((x) => x.id === pr.payment.id)) l.push(pr.payment);
+          }
+          const sr = await api('sendReport', Object.assign({ customerId: c.id, jobId: j.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: reportLink && reportLink !== 'preview' ? reportLink : '', askReview }, pay));
+          if ($('#pay-body')) drawPays(c, j);
           if (sr.job) { Object.assign(j, sr.job); saveCache(); } // the email also asks for a review
           toast('Completion report emailed to ' + c.email);
         }
@@ -2125,6 +2140,8 @@
           '<label class="f">Deposit<input name="deposit" inputmode="decimal" value="' + esc(draft.deposit != null ? draft.deposit : (j.deposit ? money(j.deposit) : '')) + '" placeholder="$0" autocomplete="off"></label></div>' +
         '<label class="f">Scope for the agreement<textarea name="scope" rows="5" placeholder="Short list of the work — goes into the service agreement">' + esc(draft.scope != null ? draft.scope : j.scope) + '</textarea></label>' +
         '<label class="check"><input type="checkbox" name="sign"' + (draft.sign === false ? '' : ' checked') + '><span>Add the <b>Approve &amp; Sign</b> button (makes the service agreement)</span></label>' +
+        // "Pay now" for the deposit: card (Square), Zelle or check on the customer's payment page.
+        '<label class="check"><input type="checkbox" name="paynow"' + (draft.paynow ? ' checked' : '') + '><span>Add the <b>Pay now</b> button for the deposit (card, Zelle or check)</span></label>' +
         '<label class="check"><input type="checkbox" name="fin"' + (draft.fin === false ? '' : ' checked') + '><span>Include the financing link</span></label>' +
         '<label class="check" id="pphotos-row" hidden><input type="checkbox" name="photos"' + (draft.photos === false ? '' : ' checked') + '><span id="pphotos-lbl">Include the inspection photos</span></label>' +
         '<div class="row"><button type="button" class="btn" id="pagree">Preview agreement</button><span class="spacer"></span><button class="btn primary" id="psend">Send proposal</button></div>' +
@@ -2155,6 +2172,8 @@
           (dp > 0 ? '<div class="row small muted"><span>Deposit</span><span class="spacer"></span><span>' + esc(money(dp)) + '</span></div><div class="row small muted"><span>Balance due upon completion</span><span class="spacer"></span><span>' + esc(money(pr - dp)) + '</span></div>' : '') + '</div>'
           : '<div class="pv-price muted small">Add the price on the left and it shows here, above the Approve &amp; Sign button.</div>') +
         (f.sign.checked ? '<div class="pv-sign"><b>Ready to move forward?</b><div class="small muted">Tap below to review your service agreement, initial each page and sign on your phone.</div><span class="pv-btn">APPROVE &amp; SIGN</span></div>' : '') +
+        (f.paynow.checked ? (dp > 0 ? '<div class="pv-pay"><b>Deposit: ' + esc(money(dp)) + '</b><div class="small muted">Pay by card, or by Zelle or check with no card fee.</div><span class="pv-btn navy">PAY NOW</span></div>'
+          : '<div class="pv-price muted small">Add the deposit on the left for the Pay now button.</div>') : '') +
         '<h3 class="pv-h">Why Choose Attic Safe?</h3><p>' + esc(st.whyText) + '</p><p><a href="' + esc(st.reviewsUrl) + '" target="_blank" rel="noopener">Read our customer reviews and see why homeowners trust us</a><br><a href="' + esc(st.processUrl) + '" target="_blank" rel="noopener">See our work process and how we approach attic restoration projects</a></p>' +
         (f.fin.checked ? '<h3 class="pv-h">Financing Available</h3><p>' + esc(st.financingText) + '<br><a href="' + esc(st.financingUrl) + '" target="_blank" rel="noopener">Complete our financing application</a></p>' : '') +
         (st.closingText ? '<p>' + esc(String(st.closingText).replace(/\{first\}/g, first)) + '</p>' : '') +
@@ -2181,11 +2200,11 @@
     })();
     const saveDraft = () => {
       if (f.dataset.sent === '1') return;
-      const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked, photos: f.photos.checked };
+      const d = { subject: f.subject.value, title: f.title.value, body: f.body.value, price: f.price.value, deposit: f.deposit.value, scope: f.scope.value, sign: f.sign.checked, fin: f.fin.checked, photos: f.photos.checked, paynow: f.paynow.checked };
       try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
     };
     let dt; f.addEventListener('input', (e) => { f.dataset.dirty = '1'; if (e.target === f.price || e.target === f.deposit) foot(); clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
-    f.addEventListener('change', (e) => { if (['sign', 'fin', 'photos'].indexOf(e.target.name) >= 0) { foot(); if (e.target.name === 'photos') loadThumbs(inspPics.slice(0, 6).map((p) => p.id).filter((id) => !thumbsCache.has(id))); } saveDraft(); });
+    f.addEventListener('change', (e) => { if (['sign', 'fin', 'photos', 'paynow'].indexOf(e.target.name) >= 0) { foot(); if (e.target.name === 'photos') loadThumbs(inspPics.slice(0, 6).map((p) => p.id).filter((id) => !thumbsCache.has(id))); } saveDraft(); });
     api('proposals', {}).then((r) => {
       const sel = $('#pstart'); if (!sel) return;
       r.proposals.forEach((p, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = (custById(p.customerId) || { name: '?' }).name + ' — ' + p.title + ' (' + new Date(p.sentAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ')'; sel.appendChild(o); });
@@ -2214,6 +2233,8 @@
       if (f.body.value.trim().length < 30) { err.textContent = 'Write the proposal first.'; f.body.focus(); return; }
       if (f.sign.checked && !String(f.price.value).replace(/[$,\s]/g, '')) { err.textContent = 'Add the price — it goes into the agreement.'; f.price.focus(); return; }
       if (f.sign.checked && !f.scope.value.trim()) { err.textContent = 'Add a short scope of work — it goes into the agreement.'; f.scope.focus(); return; }
+      const depAmt = Number(String(f.deposit.value).replace(/[$,\s]/g, '')) || 0;
+      if (f.paynow.checked && !(depAmt > 0)) { err.textContent = 'Add the deposit — the Pay now button asks for it.'; f.deposit.focus(); return; }
       if (f.sign.checked && !(await ensureMySig())) return;
       if (!confirm('Send this proposal to ' + to.join(', ') + '?')) return;
       const btn = $('#psend'); btn.disabled = true;
@@ -2235,11 +2256,16 @@
           ]);
           return { link: customerUrl(ps.token), pics };
         })() : Promise.resolve(null);
-        const [ag, ph] = await Promise.all([agP, phP]);
+        // The deposit's payment page (with its own Square card link) is made at the same time.
+        const payP = f.paynow.checked ? api('requestPayment', { customerId: c.id, jobId: j.id, kind: 'deposit', amount: depAmt, payBase: payUrlBase(), log: false }) : Promise.resolve(null);
+        const [ag, ph, pr] = await Promise.all([agP, phP, payP]);
         const agreementId = ag ? ag.id : undefined, signLink = ag ? signLinkOf(ag.id) : '';
         const photos = ph ? ph.pics : [], photosLink = ph ? ph.link : '';
+        const pay = pr && pr.payment ? { payLink: payLinkOf(pr.payment), payAmount: depAmt, payWhat: 'Deposit' } : {};
+        if (pr && pr.squareError) toast('The card option isn’t on this one (' + pr.squareError + '). Zelle and check still are.', { bad: true });
         btn.textContent = 'Sending…';
-        const out = await api('sendProposal', { customerId: c.id, jobId: j.id, to, subject: f.subject.value, title: f.title.value, body: f.body.value, financing: f.fin.checked, signLink, agreementId, photos, photosLink });
+        const out = await api('sendProposal', Object.assign({ customerId: c.id, jobId: j.id, to, subject: f.subject.value, title: f.title.value, body: f.body.value, financing: f.fin.checked, signLink, agreementId, photos, photosLink }, pay));
+        if (pr && pr.payment) { const l = S.pays[c.id] || (S.pays[c.id] = []); if (!l.some((x) => x.id === pr.payment.id)) l.push(pr.payment); }
         Object.assign(j, out.job); saveCache();
         (S.proposals[c.id] = S.proposals[c.id] || []).unshift(out.proposal);
         delete S.activity[c.id]; // sending can add more than one timeline line, so the timeline reloads
@@ -2249,6 +2275,214 @@
         location.hash = '#/c/' + c.id + '/j/' + j.id;
       } catch (e2) { err.textContent = e2.message; btn.disabled = false; btn.textContent = 'Send proposal'; }
     });
+  }
+
+  /* ================= Payments: Square card links, check / Zelle / cash =================
+     The customer's payment page is pay.html#<id>: card (Square), Zelle (copy buttons + QR) or check.
+     Square's keys stay in the backend (Script Properties); Settings → Payments picks test or real money. */
+  S.pays = S.pays || {}; // customerId → that customer's payments
+  const PAY_HOW = { square: 'card (Square)', card: 'card', check: 'check', zelle: 'Zelle', cash: 'cash' };
+  const KIND_NAME = { deposit: 'Deposit', balance: 'Balance', other: 'Payment' };
+  const payUrlBase = () => location.origin + location.pathname.replace(/[^/]*$/, '') + 'pay.html';
+  const payLinkOf = (p) => payUrlBase() + '#' + p.id;
+  const moneyNum = (v) => Number(String(v == null ? '' : v).replace(/[$,\s]/g, '')) || 0;
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const jobPays = (c, j) => (S.pays[c.id] || []).filter((p) => p.jobId === j.id && p.status !== 'void');
+  const paidSum = (c, j) => r2(jobPays(c, j).filter((p) => p.status === 'paid').reduce((a, p) => a + moneyNum(p.amount), 0));
+  // What's still owed: the total minus what's been recorded here (before anything is recorded: total minus the deposit, like the report).
+  function balDue(c, j) {
+    const paid = jobPays(c, j).some((p) => p.status === 'paid') ? paidSum(c, j) : moneyNum(j.deposit);
+    return Math.max(0, r2(totalOf(j) - paid));
+  }
+  async function squareStatus(force) {
+    if (!force && S.sqStatus && Date.now() - S.sqStatus.at < 600000) return S.sqStatus;
+    try { const s = await api('squareStatus'); s.at = Date.now(); S.sqStatus = s; } catch (e) { /* shown as unknown */ }
+    return S.sqStatus;
+  }
+  async function loadPays(c, j) {
+    drawPays(c, j);
+    try {
+      const r = await api('checkPayments', { customerId: c.id }); // asks Square about open card links, then lists this customer's payments
+      S.pays[c.id] = r.payments || [];
+      if (r.changed && r.changed.length) {
+        (r.jobs || []).forEach((n) => { const o = S.jobs.find((x) => x.id === n.id); if (o) Object.assign(o, n); });
+        saveCache(); delete S.activity[c.id]; loadTimeline(c.id);
+        r.changed.forEach((p) => toast('✓ ' + (KIND_NAME[p.kind] || 'Payment') + ' ' + money(p.amount) + ' paid by card'));
+      }
+    } catch (e) { if (!S.pays[c.id]) S.pays[c.id] = []; }
+    if (location.hash.indexOf('/c/' + c.id) >= 0) drawPays(c, j);
+    squareStatus().then(() => { if (location.hash.indexOf('/c/' + c.id) >= 0) drawPays(c, j); });
+  }
+  function drawPays(c, j) {
+    const box = $('#pay-body'); if (!box) return;
+    const sq = S.sqStatus;
+    const mode = $('#pay-mode');
+    if (mode) mode.innerHTML = !sq ? '' : sq.connected ? (sq.live ? '<span class="paychip live">Square: real payments</span>' : '<span class="paychip test">Square: TEST mode</span>') : '<span class="paychip off">Square not connected</span>';
+    if (!S.pays[c.id]) { box.innerHTML = '<div class="muted small">Loading…</div>'; return; }
+    const list = jobPays(c, j).sort((a, b) => ((a.paidAt || a.createdAt) < (b.paidAt || b.createdAt) ? 1 : -1));
+    const total = totalOf(j), paid = paidSum(c, j), left = r2(total - paid);
+    const day = (t) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const hasMail = knownEmails(c).length > 0;
+    const rows = list.map((p) => {
+      const name = (KIND_NAME[p.kind] || 'Payment') + ' · ' + money(p.amount);
+      const a = ' data-id="' + esc(p.id) + '"';
+      if (p.status === 'paid') {
+        return '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + esc(name) + '</div><div class="doc-s ok">✓ Paid by ' + esc(p.method === 'check' ? 'check #' + p.ref : PAY_HOW[p.method] || p.method) + ' · ' + day(p.paidAt) + (p.receiptSentAt ? ' · receipt emailed' : '') + '</div></div><div class="doc-b">' +
+          (p.receiptUrl ? '<a class="btn" href="' + esc(p.receiptUrl) + '" target="_blank" rel="noopener">Square receipt</a>' : '') +
+          (hasMail && p.method !== 'square' ? '<button type="button" class="btn" data-pay="receipt"' + a + '>' + (p.receiptSentAt ? 'Email receipt again' : 'Email receipt') + '</button>' : '') +
+          '<button type="button" class="btn link danger-link" data-pay="void"' + a + '>Undo</button></div></div>';
+      }
+      return '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + esc(name) + '</div><div class="doc-s">Payment link sent ' + day(p.createdAt) + ' · not paid yet' + (p.squareUrl ? '' : ' · Zelle / check only') + '</div></div><div class="doc-b">' +
+        '<button type="button" class="btn" data-pay="copy"' + a + '>Copy link</button>' +
+        '<button type="button" class="btn primary" data-pay="record"' + a + '>Mark paid</button>' +
+        '<button type="button" class="btn link danger-link" data-pay="cancel"' + a + '>Cancel</button></div></div>';
+    }).join('');
+    box.innerHTML = (total ? '<div class="paysum"><span>Total <b>' + money(total) + '</b></span><span>Paid <b>' + money(paid) + '</b></span>' +
+        (left > 0.004 ? '<span>Balance <b>' + money(left) + '</b></span>' : '<span class="ok">✓ Paid in full</span>') + '</div>' : '<div class="muted small">Add the price on the job to see what’s paid and what’s left.</div>') +
+      (rows || '<div class="muted small" style="margin-top:8px">No payments yet.</div>') +
+      '<div class="row" style="margin-top:12px"><button type="button" class="btn primary" id="pay-rec">Record payment</button><span class="muted small">Check, Zelle or cash — marks it paid and emails the receipt.</span></div>';
+    $('#pay-rec').onclick = () => openRecordPay(c, j, null);
+    $$('[data-pay]', box).forEach((b) => {
+      const p = list.find((x) => x.id === b.dataset.id);
+      b.onclick = async () => {
+        const what = b.dataset.pay;
+        if (what === 'copy') { const l = payLinkOf(p); try { await navigator.clipboard.writeText(l); toast('Payment link copied'); } catch (e) { prompt('Copy this link:', l); } return; }
+        if (what === 'record') return openRecordPay(c, j, p);
+        if (what === 'receipt') {
+          if (!confirm('Email the receipt to ' + c.email + '?')) return;
+          try { const r = await api('sendReceipt', { id: p.id, to: [c.email] }); p.receiptSentAt = new Date().toISOString(); toast('Receipt emailed to ' + r.to); delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j); } catch (e) { toast(e.message, { bad: true }); }
+          return;
+        }
+        if (what === 'cancel' || what === 'void') {
+          if (!confirm(what === 'cancel' ? 'Cancel this payment link? The customer won’t be able to pay with it anymore.' : 'Take back this payment (entered by mistake)?' + (p.squarePaymentId ? '\n\nIt stays in Square — remove it there too if needed.' : ''))) return;
+          try { const r = await api('voidPayment', { id: p.id }); Object.assign(p, r.payment); toast(what === 'cancel' ? 'Payment link cancelled' : 'Payment taken back'); delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j); } catch (e) { toast(e.message, { bad: true }); }
+        }
+      };
+    });
+  }
+  // Before the service agreement is emailed: confirm, and choose whether the email gets a "Pay now" link for the deposit (off unless ticked).
+  // Resolves { pay: true/false }, or null when cancelled.
+  function askSendAgreement(c, j, warn) {
+    return new Promise((resolve) => {
+      const dep = moneyNum(j.deposit);
+      const m = openModal('Send the service agreement',
+        '<form id="saform"><p style="margin:0 0 12px">Email it to <b>' + esc(c.email) + '</b> to sign on their phone.</p>' +
+        (warn ? '<p class="warn-text small" style="margin:0 0 10px">' + esc(warn) + '</p>' : '') +
+        (dep > 0 ? '<label class="check"><input type="checkbox" name="pay"><span>Include a link to pay the deposit (' + esc(money(dep)) + ')<br><span class="muted small">Card, Zelle or check</span></span></label>'
+          : '<p class="muted small" style="margin:0">No deposit on this job, so no payment link.</p>') +
+        '<div class="row" style="margin-top:14px"><button class="btn primary" id="sasend">Send</button><button type="button" class="btn" id="sacancel">Cancel</button></div></form>');
+      const f = $('#saform', m);
+      $('#sacancel', m).onclick = () => { closeModal(); resolve(null); };
+      f.onsubmit = (e) => { e.preventDefault(); const pay = !!(f.pay && f.pay.checked); closeModal(); resolve({ pay }); };
+    });
+  }
+  // Emails the signing link; with pay, the email also gets the deposit's "Pay now" box.
+  async function emailAgreement(c, j, agId, pay) {
+    let payArg;
+    if (pay) {
+      const dep = moneyNum(j.deposit);
+      const pr = await api('requestPayment', { customerId: c.id, jobId: j.id, kind: 'deposit', amount: dep, payBase: payUrlBase(), log: false });
+      const l = S.pays[c.id] || (S.pays[c.id] = []); if (!l.some((x) => x.id === pr.payment.id)) l.push(pr.payment);
+      if (pr.squareError) toast('The card option isn’t on this one (' + pr.squareError + '). Zelle and check still are.', { bad: true });
+      payArg = { link: payLinkOf(pr.payment), amount: dep, what: 'Deposit' };
+    }
+    const em = await sapi('emailLink', payArg ? { id: agId, pay: payArg } : { id: agId });
+    if (em.agreement) S.signRecs[agId] = em.agreement;
+    return em;
+  }
+  // The "what for / how much" part shared by both payment windows.
+  function payWhatHtml(c, j, sel, amt) {
+    const dep = moneyNum(j.deposit), bal = balDue(c, j);
+    const opt = (v, label) => '<label class="check"><input type="radio" name="kind" value="' + v + '"' + (sel === v ? ' checked' : '') + '><span>' + label + '</span></label>';
+    return '<fieldset class="payfs"><legend>What for</legend>' + opt('deposit', 'Deposit' + (dep ? ' (' + money(dep) + ')' : '')) + opt('balance', 'Balance' + (bal ? ' (' + money(bal) + ')' : '')) + opt('other', 'Other amount') + '</fieldset>' +
+      '<label class="f" style="margin-top:10px">Amount<input name="amount" inputmode="decimal" value="' + esc(amt ? money(amt) : '') + '" placeholder="$0" autocomplete="off"></label>';
+  }
+  function bindPayWhat(f, c, j) {
+    $$('input[name=kind]', f).forEach((r) => { r.onchange = () => { const v = r.value === 'deposit' ? moneyNum(j.deposit) : r.value === 'balance' ? balDue(c, j) : 0; f.amount.value = v ? money(v) : ''; if (!v) f.amount.focus(); }; });
+  }
+  function openRecordPay(c, j, req) {
+    const sq = S.sqStatus;
+    const firstPaid = !jobPays(c, j).some((p) => p.status === 'paid');
+    const kind = req ? req.kind : firstPaid && moneyNum(j.deposit) ? 'deposit' : 'balance';
+    const amt = req ? moneyNum(req.amount) : kind === 'deposit' ? moneyNum(j.deposit) : balDue(c, j);
+    const meth = (v, label) => '<label class="paymeth"><input type="radio" name="method" value="' + v + '"><span>' + label + '</span></label>';
+    const m = openModal('Record payment · ' + c.name,
+      '<form id="rpform">' + payWhatHtml(c, j, kind, amt) +
+      '<fieldset class="payfs" style="margin-top:12px"><legend>How they paid</legend><div class="paymeths">' + meth('check', 'Check') + meth('zelle', 'Zelle') + meth('cash', 'Cash') + meth('card', 'Card in Square app') + '</div></fieldset>' +
+      '<label class="f" id="rp-ref-row" style="margin-top:10px" hidden><span id="rp-ref-lbl">Check number</span><input name="ref" inputmode="numeric" autocomplete="off"></label>' +
+      (c.email ? '<label class="check" style="margin-top:12px"><input type="checkbox" name="receipt" checked><span>Email a receipt to ' + esc(c.email) + '</span></label>' : '<p class="muted small">No email saved, so no receipt email.</p>') +
+      '<p class="muted small" id="rp-sq" style="margin:8px 0 0">' + (sq && sq.connected ? 'Also recorded in Square' + (sq.live ? '' : ' (TEST mode)') + ' — no money is charged.' : 'Square isn’t connected, so it’s recorded in the CRM only.') + '</p>' +
+      '<p class="err" id="rperr"></p><div class="row" style="margin-top:6px"><button class="btn primary" id="rpsave">Mark as paid</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#rpform', m);
+    bindPayWhat(f, c, j);
+    const clientId = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    f.addEventListener('input', () => { $('#rperr', m).textContent = ''; });
+    $$('input[name=method]', f).forEach((r) => {
+      r.onchange = () => {
+        const v = r.value;
+        $('#rp-ref-row', m).hidden = !(v === 'check' || v === 'zelle');
+        $('#rp-ref-lbl', m).textContent = v === 'check' ? 'Check number' : 'Zelle confirmation # (optional)';
+        f.ref.setAttribute('inputmode', v === 'check' ? 'numeric' : 'text');
+        $('#rp-sq', m).textContent = v === 'card' ? 'A card paid in the Square app is already in Square — this only marks it paid here.' : sq && sq.connected ? 'Also recorded in Square' + (sq.live ? '' : ' (TEST mode)') + ' — no money is charged.' : 'Square isn’t connected, so it’s recorded in the CRM only.';
+        if (v === 'check') setTimeout(() => f.ref.focus(), 50);
+      };
+    });
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $('#rperr', m); err.textContent = '';
+      const kindV = ($('input[name=kind]:checked', f) || {}).value, method = ($('input[name=method]:checked', f) || {}).value, amount = moneyNum(f.amount.value);
+      if (!kindV) { err.textContent = 'Pick what the payment is for.'; return; }
+      if (!(amount > 0)) { err.textContent = 'Enter the amount.'; f.amount.focus(); return; }
+      if (!method) { err.textContent = 'Pick how they paid.'; return; }
+      if (method === 'check' && !f.ref.value.trim()) { err.textContent = 'Enter the check number.'; f.ref.focus(); return; }
+      const btn = $('#rpsave', m); btn.disabled = true; btn.textContent = 'Saving…';
+      try {
+        const r = await api('recordPayment', { customerId: c.id, jobId: j.id, paymentId: req ? req.id : '', kind: kindV, amount, method, ref: f.ref.value.trim(), sendReceipt: !!(f.receipt && f.receipt.checked), to: c.email ? [c.email] : [], clientId });
+        const l = S.pays[c.id] || (S.pays[c.id] = []);
+        const i = l.findIndex((x) => x.id === r.payment.id); if (i >= 0) l[i] = r.payment; else l.push(r.payment);
+        if (r.job) { Object.assign(j, r.job); saveCache(); }
+        closeModal();
+        toast('✓ ' + KIND_NAME[kindV] + ' ' + money(amount) + ' marked paid' + (r.receiptTo ? ' · receipt emailed' : ''));
+        if (r.squareError) toast('Not recorded in Square: ' + r.squareError, { bad: true });
+        if (r.receiptError) toast('Receipt not sent: ' + r.receiptError, { bad: true });
+        delete S.activity[c.id];
+        if (r.job && r.job.stage === 'paid' && !isEditing()) renderCustomer(c.id, j.id); else { drawPays(c, j); loadTimeline(c.id); }
+      } catch (e2) { err.textContent = e2.message; btn.disabled = false; btn.textContent = 'Mark as paid'; }
+    };
+  }
+  function openRequestPay(c, j) {
+    const firstPaid = !jobPays(c, j).some((p) => p.status === 'paid');
+    const kind = firstPaid && moneyNum(j.deposit) && ['lead', 'inspection', 'proposal', 'signed'].indexOf(j.stage) >= 0 ? 'deposit' : 'balance';
+    const amt = kind === 'deposit' ? moneyNum(j.deposit) : balDue(c, j);
+    const m = openModal('Request payment · ' + c.name,
+      '<form id="rqform"><p class="muted small" style="margin:0 0 10px">Makes a payment page for the customer: card (Square), Zelle or check.</p>' + payWhatHtml(c, j, kind, amt) +
+      (c.email ? '<label class="check" style="margin-top:12px"><input type="checkbox" name="send" checked><span>Email it to ' + esc(c.email) + '</span></label>' : '') +
+      '<p class="err" id="rqerr"></p><div class="row" style="margin-top:6px"><button class="btn primary" id="rqsave">Make payment link</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#rqform', m);
+    bindPayWhat(f, c, j);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $('#rqerr', m); err.textContent = '';
+      const kindV = ($('input[name=kind]:checked', f) || {}).value, amount = moneyNum(f.amount.value);
+      if (!kindV) { err.textContent = 'Pick what the payment is for.'; return; }
+      if (!(amount > 0)) { err.textContent = 'Enter the amount.'; f.amount.focus(); return; }
+      const send = !!(f.send && f.send.checked);
+      if (send && !confirm('Email the ' + KIND_NAME[kindV].toLowerCase() + ' request (' + money(amount) + ') to ' + c.email + '?')) return;
+      const btn = $('#rqsave', m); btn.disabled = true; btn.textContent = 'Making the link…';
+      try {
+        const r = await api('requestPayment', { customerId: c.id, jobId: j.id, kind: kindV, amount, payBase: payUrlBase(), send, to: c.email ? [c.email] : [] });
+        const l = S.pays[c.id] || (S.pays[c.id] = []); if (!l.some((x) => x.id === r.payment.id)) l.push(r.payment);
+        delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j);
+        const link = payLinkOf(r.payment);
+        const msg = 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is the link for your ' + KIND_NAME[kindV].toLowerCase() + ' (' + money(amount) + ') — card, Zelle or check: ' + link;
+        f.innerHTML = '<p style="margin:0 0 10px">' + (r.emailed ? '✓ Emailed to <b>' + esc(r.emailed) + '</b>.' : 'The payment page is ready.') + (r.squareError ? '<br><span class="warn-text small">The card option isn’t on it (' + esc(r.squareError) + '). Zelle and check are.</span>' : '') + '</p>' +
+          '<div class="paylink"><input readonly value="' + esc(link) + '" aria-label="Payment link"></div>' +
+          '<div class="row" style="margin-top:10px"><button type="button" class="btn" id="rqcopy">Copy link</button>' + (smsNumber(c) ? '<a class="btn" href="' + esc(smsHref(c, msg)) + '">Text it</a>' : '') +
+          '<a class="btn" href="' + esc(link) + '" target="_blank" rel="noopener">Open the page</a><span class="spacer"></span><button type="button" class="btn primary" data-close>Done</button></div>';
+        $$('[data-close]', f).forEach((b) => { b.onclick = () => closeModal(); });
+        $('#rqcopy', m).onclick = async () => { try { await navigator.clipboard.writeText(link); toast('Link copied'); } catch (e3) { prompt('Copy this link:', link); } };
+      } catch (e2) { err.textContent = e2.message; btn.disabled = false; btn.textContent = 'Make payment link'; }
+    };
   }
 
   /* ---------------- settings ---------------- */
@@ -2269,18 +2503,36 @@
       fld('financingText', 'Financing text', 2) + fld('financingUrl', 'Financing application link') + fld('closingText', 'Closing line', 3, '{first} = the customer’s first name') +
       '<h2 style="margin-top:22px">Company lines on documents</h2>' + fld('companyLine', 'Contractor (on the agreement)') + fld('footerLine', 'Footer on every page') +
       '<h2 style="margin-top:22px">Drive time</h2>' + fld('homeAddress', 'Start address', 0, 'Drive times to customers are measured from here') +
+      // Payments: Square test / real money, and what the customer's payment page shows for Zelle and checks.
+      '<h2 style="margin-top:22px" id="payset">Payments</h2>' +
+      '<div class="row" style="margin-top:6px"><span id="sq-state" class="muted small">Checking Square…</span><span class="spacer"></span><button type="button" class="btn" id="sq-check">Check Square connection</button></div>' +
+      '<label class="f" style="margin-top:12px">Square mode <span class="hint">Test mode charges no real money</span><select name="squareMode">' +
+        '<option value="test"' + (st.squareMode !== 'live' ? ' selected' : '') + '>Test mode (Square Sandbox — fake money)</option>' +
+        '<option value="live"' + (st.squareMode === 'live' ? ' selected' : '') + '>Real payments</option></select></label>' +
+      fld('zelleTag', 'Zelle tag', 0, 'Shown on the payment page with a Copy button') + fld('zelleName', 'Zelle account name', 0, 'Customers check this name before they send') +
+      fld('checkPayable', 'Checks payable to') +
       '<p class="err" id="serr"></p><div class="row" style="margin-top:12px"><button class="btn primary" id="ssave" disabled>Save settings</button><span class="muted small">Version ' + APP_VERSION + '</span></div></form>';
     app.innerHTML = shell('settings', html);
     bindShell();
     const f = $('#sform');
     $('#drawsig').onclick = () => openSigPad(() => { if (f.dataset.dirty !== '1') renderSettings(); });
     f.addEventListener('input', () => { f.dataset.dirty = '1'; $('#ssave').disabled = false; });
+    f.addEventListener('change', () => { f.dataset.dirty = '1'; $('#ssave').disabled = false; });
+    const showSq = (s) => {
+      const el = $('#sq-state'); if (!el) return;
+      el.className = 'small ' + (s && s.connected ? 'ok-text' : 'warn-text');
+      el.textContent = !s ? 'Couldn’t check Square right now.' : s.connected ? '✓ Square connected — ' + (s.live ? 'REAL payments' : 'TEST mode') + (s.location ? ' · ' + s.location : '')
+        : 'Square not connected' + (s.error ? ': ' + s.error : '') + '.';
+    };
+    squareStatus(true).then(showSq);
+    $('#sq-check').onclick = async (e) => { const b = e.currentTarget; b.disabled = true; showSq(await squareStatus(true)); b.disabled = false; };
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       const changes = {};
       Object.keys(st).forEach((k) => { if (f[k] && f[k].value !== st[k]) changes[k] = f[k].value; });
+      if (changes.squareMode === 'live' && !confirm('Switch Square to REAL payments?\n\nNew payment links will charge real cards.')) return;
       const b = $('#ssave'); b.disabled = true; b.textContent = 'Saving…';
-      try { const out = await api('saveSettings', { settings: changes }); S.settings = out.settings; saveCache(); f.dataset.dirty = ''; toast('Settings saved'); b.textContent = 'Save settings'; }
+      try { const out = await api('saveSettings', { settings: changes }); S.settings = out.settings; saveCache(); f.dataset.dirty = ''; toast('Settings saved'); b.textContent = 'Save settings'; if ('squareMode' in changes) squareStatus(true).then(showSq); }
       catch (err) { $('#serr').textContent = err.message; b.disabled = false; b.textContent = 'Save settings'; }
     });
   }
@@ -3013,8 +3265,13 @@
         if (!d.scope.trim()) { toast('The scope of work is empty.', { bad: true }); return; }
         if (!datesOk()) return;
         const old = j.agreementId && S.signRecs[j.agreementId];
-        if (!confirm((c.email ? 'Email the service agreement to ' + c.email + ' to sign?' : 'There’s no email saved for ' + c.name + '. Make the agreement and text the signing link?') +
-          (old && old.status === 'sent' ? '\n\nThe agreement sent before will stop working.' : ''))) return;
+        const oldSent = old && old.status === 'sent';
+        let choice = null;
+        if (c.email) {
+          // The deposit shown in the window is the one on this screen (saved with the agreement).
+          choice = await askSendAgreement(c, Object.assign({}, j, { deposit: String(Math.round(numOf(d.price) * numOf(d.pct)) / 100) }), oldSent ? 'The agreement sent before will stop working.' : '');
+          if (!choice) return;
+        } else if (!confirm('There’s no email saved for ' + c.name + '. Make the agreement and text the signing link?' + (oldSent ? '\n\nThe agreement sent before will stop working.' : ''))) return;
         if (!(await ensureMySig())) return;
         const done = busy(btn, 'Making the agreement…');
         try {
@@ -3024,14 +3281,14 @@
           const ag = await createSignDoc(c, j, 'agreement', built);
           j.agreementId = ag.id;
           let emailed = false;
-          if (c.email) { const em = await sapi('emailLink', { id: ag.id }); if (em.agreement) S.signRecs[ag.id] = em.agreement; emailed = true; }
-          noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign from the inspection' + (emailed ? ' (emailed to ' + c.email + ')' : ''));
+          if (c.email) { await emailAgreement(c, j, ag.id, choice && choice.pay); emailed = true; }
+          noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign from the inspection' + (emailed ? ' (emailed to ' + c.email + (choice && choice.pay ? ', with the deposit payment link' : '') + ')' : ''));
           localStorage.removeItem(draftKey(j.id)); S.inspecting = false;
           done();
           // Offer a text with the link too (customers often see a text before an email).
           const phone = smsNumber(c);
           const m = openModal(emailed ? 'Agreement emailed' : 'Agreement ready',
-            '<p style="margin:0 0 14px">' + (emailed ? 'The service agreement was emailed to <b>' + esc(c.email) + '</b> to sign on their phone.' : 'No email is saved for this customer, so text them the signing link.') + '</p>' +
+            '<p style="margin:0 0 14px">' + (emailed ? 'The service agreement was emailed to <b>' + esc(c.email) + '</b> to sign on their phone' + (choice && choice.pay ? ', with the link to pay the deposit' : '') + '.' : 'No email is saved for this customer, so text them the signing link.') + '</p>' +
             '<div class="row">' + (phone ? '<a class="btn' + (emailed ? '' : ' primary') + '" id="ipag-text" href="' + esc(smsHref(c, TEXTS.sign.make(c, j))) + '">Text the link' + (emailed ? ' too' : '') + '</a>' : '') +
             '<button type="button" class="btn' + (emailed || !phone ? ' primary' : '') + '" id="ipag-done">Done</button></div>');
           const goJob = () => { closeModal(); location.hash = '#/c/' + c.id + '/j/' + j.id; };
