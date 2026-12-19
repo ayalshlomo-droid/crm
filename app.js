@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.1';
+  const APP_VERSION = '1.9.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2799,7 +2799,8 @@
         return '<div class="ip-find' + (on ? ' on' : '') + '">' +
           '<button type="button" class="ip-find-main" data-' + kind + '="' + esc(f.id) + '" aria-pressed="' + on + '"><span class="ip-box">' + (on ? CHECK_ICON : '') + '</span>' +
             (f.pic ? picHtml(f, 40) : '') + '<span class="ip-find-txt">' + esc(f.label) + (n ? '<span class="ip-photos">' + n + ' photo' + (n > 1 ? 's' : '') + '</span>' : '') + '</span></button>' +
-          '<label class="ip-cam" aria-label="Take a photo: ' + esc(f.label) + '">' + CAM_ICON + '<input type="file" accept="image/*" capture="environment" data-photo="' + esc(f.id) + '" data-label="' + esc(f.label) + '" hidden></label>' +
+          // No "capture": the phone asks Camera or Photos each time, and several photos can be picked at once.
+          '<label class="ip-cam" aria-label="Add photos: ' + esc(f.label) + '">' + CAM_ICON + '<input type="file" accept="image/*" multiple data-photo="' + esc(f.id) + '" data-label="' + esc(f.label) + '" hidden></label>' +
         '</div>';
       };
       body = '<p class="ip-intro">Tap what you see. The matching services get checked for you on the next screen. Photos are saved as <b>Before</b> photos.</p>' +
