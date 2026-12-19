@@ -511,3 +511,9 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .ips-btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .btn.small { height: 36px; padding: 0 12px; font-size: 14px; }
 label.btn.busy { opacity: .5; pointer-events: none; }
+
+/* Inspection date + arrival window "from – to": date on its own line, the two times side by side under it */
+.insp3 { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
+.insp3 input, .insp3 select { min-width: 0; width: 100%; }
+.insp3 input[type=date] { grid-column: 1 / -1; }
+.insp3 .to { font-weight: 600; color: var(--muted); font-size: 14px; }

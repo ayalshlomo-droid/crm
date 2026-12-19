@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.9.0';
+  const APP_VERSION = '1.9.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -58,6 +58,46 @@
     const d = parseLocal(s); if (!d) return '';
     const day = s.slice(0, 10) === todayStr() ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
     return day + ' · ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  }
+  /* Inspection arrival window: inspectionAt is the start ("2026-12-21T10:00"), inspectionEnd the end ("12:00", same day).
+     No end = one set time, like before. */
+  function hm12(t) { const p = String(t || '').split(':').map(Number); return ((p[0] % 12) || 12) + ':' + String(p[1] || 0).padStart(2, '0') + ' ' + (p[0] < 12 ? 'AM' : 'PM'); }
+  function inspStartOf(j) { return j && j.inspectionAt && j.inspectionAt.length > 10 ? j.inspectionAt.slice(11, 16) : ''; }
+  function inspEndOf(j) { const s = inspStartOf(j); return s && j.inspectionEnd && j.inspectionEnd > s ? j.inspectionEnd : ''; }
+  // "10:00 AM – 12:00 PM" (or "10:00 AM")
+  function inspTimeText(j) { const s = inspStartOf(j), e = inspEndOf(j); return s ? hm12(s) + (e ? ' – ' + hm12(e) : '') : ''; }
+  // "between 10:00 AM and 12:00 PM" (or "at 10:00 AM") — for emails and texts
+  function inspAtText(j) { const s = inspStartOf(j), e = inspEndOf(j); return s ? (e ? 'between ' + hm12(s) + ' and ' + hm12(e) : 'at ' + hm12(s)) : ''; }
+  // Short, for calendar chips: "10–12 PM", "9:30–11 AM", "11 AM–1 PM"
+  function inspShort(j) {
+    const s = inspStartOf(j), e = inspEndOf(j);
+    if (!s) return '';
+    const p = (t) => { const [h, m] = t.split(':').map(Number); return { t: ((h % 12) || 12) + (m ? ':' + String(m).padStart(2, '0') : ''), ap: h < 12 ? 'AM' : 'PM' }; };
+    if (!e) return hm12(s);
+    const a = p(s), b = p(e);
+    return a.ap === b.ap ? a.t + '–' + b.t + ' ' + b.ap : a.t + ' ' + a.ap + '–' + b.t + ' ' + b.ap;
+  }
+  function fmtInsp(j) { const t = fmtDateTime(j.inspectionAt); return t && inspEndOf(j) ? t + ' – ' + hm12(inspEndOf(j)) : t; }
+  // "09:00" + 2 hours → "11:00" (never past 23:45)
+  function plusHours(t, n) { const [h, m] = String(t).split(':').map(Number); const x = Math.min(h * 60 + m + n * 60, 23 * 60 + 45); return String(Math.floor(x / 60)).padStart(2, '0') + ':' + String(x % 60).padStart(2, '0'); }
+  const minsOf = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+  // A short list of times every 30 minutes (6:00 AM – 10:00 PM) instead of the phone's minute-by-minute clock.
+  // A saved time that isn't on the half hour stays in the list so it isn't lost.
+  function timeSelect(name, value, o) {
+    o = o || {};
+    const list = [];
+    for (let m = 6 * 60; m <= 22 * 60; m += 30) list.push(String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'));
+    const v = String(value || '').slice(0, 5);
+    if (v && list.indexOf(v) < 0) { list.push(v); list.sort(); }
+    return '<select name="' + name + '" aria-label="' + esc(o.label || 'Time') + '"' + (o.required ? ' required' : '') + '>' +
+      (o.blank !== undefined ? '<option value="">' + esc(o.blank) + '</option>' : '') +
+      list.map((t) => '<option value="' + t + '"' + (t === v ? ' selected' : '') + '>' + hm12(t) + '</option>').join('') + '</select>';
+  }
+  // When the start time changes, the end moves with it and keeps the same length of window.
+  function linkWindow(from, to, def) {
+    let len = from.value && to.value && to.value > from.value ? minsOf(to.value) - minsOf(from.value) : (def || 120);
+    from.addEventListener('change', () => { if (!from.value) return; if (to.value || from.dataset.auto === '1') to.value = plusHours(from.value, len / 60); });
+    to.addEventListener('change', () => { if (from.value && to.value && to.value > from.value) len = minsOf(to.value) - minsOf(from.value); });
   }
   function ago(iso) {
     if (!iso) return '';
@@ -228,7 +268,7 @@
   function jobInfo(j) {
     switch (j.stage) {
       case 'lead': { const c = custById(j.customerId); return (c && c.source ? c.source + ' · ' : '') + ago(j.stageAt || j.createdAt); }
-      case 'inspection': return j.inspectionAt ? fmtDateTime(j.inspectionAt) : 'No inspection time yet';
+      case 'inspection': return j.inspectionAt ? fmtInsp(j) : 'No inspection time yet';
       case 'proposal': { const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId]; return [money(totalOf(j)), 'sent ' + ago(j.stageAt), ag && ag.opens ? 'opened ' + ag.opens + '×' : ''].filter(Boolean).join(' · '); }
       case 'signed': { const n = nextWorkDay(j); return n ? 'Work ' + wdShort(n) : 'Signed ' + ago(j.stageAt) + ' · pick work days'; }
       case 'scheduled': { const n = nextWorkDay(j), l = wdList(j); return n ? 'Next: ' + wdShort(n) + (n.time ? ' · ' + hhmm(n.time) : '') + (l.length > 1 ? ' (' + l.length + ' days)' : '') : (l.length ? 'Work days done' : 'No work days yet'); }
@@ -398,7 +438,10 @@
       (isNew ? '<h2 style="margin:22px 0 10px">First job</h2><div class="grid g3">' +
         '<label class="f">What is it<input name="jtitle" value="Attic inspection" autocomplete="off"></label>' +
         '<label class="f">Stage<select name="jstage"><option value="lead">Lead (no inspection booked yet)</option><option value="inspection">Inspection booked</option></select></label>' +
-        '<label class="f">Inspection date &amp; time<input name="jinsp" type="datetime-local"></label></div>' : '') +
+        '<div class="f insp-f"><span>Inspection date &amp; arrival window</span><div class="insp3">' +
+          '<input name="jinspDate" type="date" aria-label="Inspection date">' +
+          timeSelect('jinspTime', '', { label: 'Arrival window from', blank: 'Time' }) + '<span class="to" aria-hidden="true">to</span>' +
+          timeSelect('jinspEnd', '', { label: 'Arrival window to', blank: '—' }) + '</div></div></div>' : '') +
       '<h2 style="margin:22px 0 4px">Other contacts</h2><p class="muted small" style="margin:0 0 10px">Spouse, tenant, property manager…</p>' +
       '<div id="contacts" class="grid">' + (v.contacts || []).map(contactRow).join('') + '</div>' +
       '<button type="button" class="btn" id="add-contact" style="margin-top:10px">+ Add contact</button>' +
@@ -415,7 +458,17 @@
     let n = (v.contacts || []).length;
     $('#add-contact').onclick = () => { $('#contacts').insertAdjacentHTML('beforeend', contactRow({}, n++)); form.dataset.dirty = '1'; };
     $('#contacts').addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) { b.parentElement.remove(); form.dataset.dirty = '1'; } });
-    if (form.jstage) form.jinsp.addEventListener('change', () => { if (form.jinsp.value) form.jstage.value = 'inspection'; });
+    if (form.jstage) {
+      // Picking a date books the inspection: 9:00–11:00 AM to start with, change either time from the lists.
+      form.jinspDate.addEventListener('change', () => {
+        if (!form.jinspDate.value) return;
+        form.jstage.value = 'inspection';
+        if (!form.jinspTime.value) { form.jinspTime.value = '09:00'; form.jinspEnd.value = '11:00'; }
+      });
+      form.jinspTime.dataset.auto = '1';
+      linkWindow(form.jinspTime, form.jinspEnd);
+      form.jinspTime.addEventListener('change', () => { if (form.jinspTime.value && form.jinspDate.value) form.jstage.value = 'inspection'; });
+    }
     if (!isNew) $('#cdel').onclick = () => deleteCustomerFlow(c, () => { form.dataset.dirty = ''; });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -425,7 +478,11 @@
       const contacts = $$('.contact-row', form).map((r) => ({ name: $('[name=cn]', r).value, role: $('[name=cr]', r).value, phone: $('[name=cp]', r).value, email: $('[name=ce]', r).value }));
       const customer = { id: c ? c.id : '', name: form.name.value, phone: form.phone.value, email: form.email.value.trim(), address: form.address.value, source: form.source.value, owner: form.owner.value, notes: form.notes.value, contacts };
       const payload = { customer };
-      if (isNew) payload.firstJob = { title: form.jtitle.value || 'Attic inspection', stage: form.jstage.value, inspectionAt: form.jinsp.value, owner: form.owner.value };
+      if (isNew) {
+        const day = form.jinspDate.value, st = day ? (form.jinspTime.value || '09:00') : '', en = day ? form.jinspEnd.value : '';
+        if (en && en <= st) { err.textContent = 'The arrival window must end after it starts (or pick “—” for one set time).'; form.jinspEnd.focus(); return; }
+        payload.firstJob = { title: form.jtitle.value || 'Attic inspection', stage: form.jstage.value, inspectionAt: day ? day + 'T' + st : '', inspectionEnd: en, owner: form.owner.value };
+      }
       const btn = $('#csave'); btn.disabled = true; btn.textContent = 'Saving…';
       try {
         const out = await api('saveCustomer', payload);
@@ -457,7 +514,7 @@
     const past = d.getTime() < Date.now() - 2 * 3600000;
     if (past && ['lead', 'inspection', 'proposal'].indexOf(j.stage) < 0) return '';
     const day = j.inspectionAt.slice(0, 10), tmr = ymd(addDays(new Date(), 1));
-    const when = (day === todayStr() ? 'Today, ' : day === tmr ? 'Tomorrow, ' : '') + d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }) + ' · ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    const when = (day === todayStr() ? 'Today, ' : day === tmr ? 'Tomorrow, ' : '') + d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }) + ' · ' + inspTimeText(j);
     return '<div class="insp-banner' + (past ? ' past' : '') + '" id="inspbanner"><span class="ib-ic" aria-hidden="true">🔍</span><span>' + (past ? 'Inspection was ' : 'Inspection: ') + '<b>' + esc(when) + '</b></span></div>';
   }
 
@@ -471,9 +528,12 @@
         '<label class="f span2">Job name<input name="title" value="' + esc(j.title) + '" autocomplete="off"></label>' +
         '<label class="f">Job #<input name="jobNo" value="' + esc(j.jobNo) + '" autocomplete="off"></label>' +
         // Date and time in two boxes, so the time always shows (one combined box got cut off on phones with bigger text).
-        '<div class="f insp-f"><span>Inspection date &amp; time</span><div class="insp2">' +
+        // Date, then the arrival window "from – to" (leave "to" empty for one set time).
+        '<div class="f insp-f"><span>Inspection date &amp; arrival window</span><div class="insp3">' +
           '<input name="inspDate" type="date" aria-label="Inspection date" value="' + esc(String(j.inspectionAt || '').slice(0, 10)) + '">' +
-          '<input name="inspTime" type="time" step="900" aria-label="Inspection time" value="' + esc(String(j.inspectionAt || '').slice(11, 16)) + '"></div></div>' +
+          timeSelect('inspTime', inspStartOf(j), { label: 'Arrival window from', blank: 'Time' }) +
+          '<span class="to" aria-hidden="true">to</span>' +
+          timeSelect('inspEnd', inspEndOf(j), { label: 'Arrival window to', blank: '—' }) + '</div></div>' +
         '<label class="f">Expected start <span class="hint">on the agreement</span><input name="jobDate" type="date" value="' + esc(j.jobDate) + '"></label>' +
         '<label class="f">Expected completion <span class="hint">on the agreement</span><input name="endDate" type="date" value="' + esc(j.endDate) + '"></label>' +
         '<label class="f">' + (cos.length ? 'Original price' : 'Price') + '<input name="price" inputmode="decimal" value="' + esc(j.price ? money(j.price) : '') + '" placeholder="$0" autocomplete="off"></label>' +
@@ -566,9 +626,13 @@
         $('#bal').textContent = jf.price.value.trim() || coAdded(cur) ? money((p || 0) + coAdded(cur) - (d || 0)) : '—';
       };
       jf.price.addEventListener('input', upd); jf.deposit.addEventListener('input', upd);
+      if (!cur.inspectionAt) jf.inspTime.dataset.auto = '1'; // first time booked here: start with a 2-hour window
+      linkWindow(jf.inspTime, jf.inspEnd);
       jf.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const job = { id: cur.id, customerId: c.id, title: jf.title.value, jobNo: jf.jobNo.value, inspectionAt: jf.inspDate.value ? jf.inspDate.value + 'T' + (String(jf.inspTime.value || '').slice(0, 5) || '09:00') : '', jobDate: jf.jobDate.value, endDate: jf.endDate.value, price: jf.price.value, deposit: jf.deposit.value, scope: jf.scope.value, owner: jf.owner.value };
+        const st = String(jf.inspTime.value || '').slice(0, 5) || '09:00', en = jf.inspDate.value ? String(jf.inspEnd.value || '').slice(0, 5) : '';
+        if (en && en <= st) { toast('The arrival window must end after it starts (or leave the second time empty).', { bad: true }); jf.inspEnd.focus(); return; }
+        const job = { id: cur.id, customerId: c.id, title: jf.title.value, jobNo: jf.jobNo.value, inspectionAt: jf.inspDate.value ? jf.inspDate.value + 'T' + st : '', inspectionEnd: en, jobDate: jf.jobDate.value, endDate: jf.endDate.value, price: jf.price.value, deposit: jf.deposit.value, scope: jf.scope.value, owner: jf.owner.value };
         const btn = $('#jsave'); btn.disabled = true; btn.textContent = 'Saving…';
         try {
           const out = await api('saveJob', { job });
@@ -710,19 +774,22 @@
   const firstName = (c) => String(c.name || '').trim().split(/\s+/)[0] || 'there';
   function longDate(s) { const d = parseLocal(s); return d ? d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }) : ''; }
   function timeOf(s) { const d = parseLocal(s); return d && s.length > 10 ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''; }
+  // "today" / "tomorrow" / "on Monday, December 21"
+  function dayWord(s) { const day = String(s).slice(0, 10); return day === todayStr() ? 'today' : day === ymd(addDays(new Date(), 1)) ? 'tomorrow' : 'on ' + longDate(s); }
   const PHONE = '(512) 766-9089';
   const TEMPLATES = {
     blank: { name: 'Blank', make: (c) => ({ subject: '', body: 'Hi ' + firstName(c) + ',\n\n' }) },
     insp: {
       name: 'Inspection confirmation',
       make: (c, j) => ({
-        subject: 'Your attic inspection – ' + (j && j.inspectionAt ? longDate(j.inspectionAt) + ' at ' + timeOf(j.inspectionAt) : '[date]'),
+        subject: 'Your attic inspection – ' + (j && inspStartOf(j) ? longDate(j.inspectionAt) + ', ' + inspTimeText(j) : '[date]'),
         body: 'Hi ' + firstName(c) + ',\n\nThank you for choosing Attic Safe! This email confirms your attic inspection:\n\n' +
-          'Date: ' + (j && j.inspectionAt ? longDate(j.inspectionAt) : '[date]') + '\nTime: ' + (j && j.inspectionAt ? timeOf(j.inspectionAt) : '[time]') +
+          'Date: ' + (j && j.inspectionAt ? longDate(j.inspectionAt) : '[date]') + '\n' +
+          (j && inspEndOf(j) ? 'Arrival window: ' + inspAtText(j) : 'Time: ' + (j && inspStartOf(j) ? hm12(inspStartOf(j)) : '[time]')) +
           '\nAddress: ' + (c.address || '[address]') + '\n\n' +
           'Please make sure we can get to the attic opening (for example, clear the closet or the spot in the garage under it), and keep pets away from that area while we work.\n\n' +
           'Want to get to know us before we arrive? Here is what our customers say:\n[Google reviews]\n\n' +
-          'If you need to change the time, just reply to this email or call us at ' + PHONE + '.\n\nSee you soon!',
+          'If you need to change the time, just reply to this email or call us at ' + PHONE + '.\n\n' + (j && inspStartOf(j) ? 'We’ll see you ' + dayWord(j.inspectionAt) + ' ' + inspAtText(j) + '!' : 'See you soon!'),
       }),
     },
     photos: {
@@ -868,7 +935,7 @@
       const c = custById(j.customerId); if (!c) return;
       if (S.calShow !== 'job' && j.inspectionAt) {
         const d = j.inspectionAt.slice(0, 10);
-        if (d >= from && d <= to) out.push({ kind: 'insp', date: d, sort: j.inspectionAt, time: timeOf(j.inspectionAt), job: j, cust: c });
+        if (d >= from && d <= to) out.push({ kind: 'insp', date: d, sort: j.inspectionAt, time: inspShort(j), job: j, cust: c });
       }
       // Only the work days block the calendar (the agreement's expected start/completion don't).
       if (S.calShow !== 'insp') {
@@ -974,12 +1041,19 @@
 
   function openBook(day, preset, presetJob) {
     const when = presetJob && presetJob.inspectionAt && presetJob.inspectionAt.length > 10 ? presetJob.inspectionAt.slice(0, 16) : (day || todayStr()) + 'T09:00';
+    // The arrival window: keeps the saved one, otherwise 2 hours from the start (change either time as you like).
+    const until = presetJob && presetJob.inspectionAt && presetJob.inspectionAt.length > 10 ? inspEndOf(presetJob) : plusHours(when.slice(11, 16), 2);
     const html = '<form id="bform" novalidate>' +
       '<label class="f">Customer<input name="q" placeholder="Type a name, phone or address" autocomplete="off"' + (preset ? ' value="' + esc(preset.name) + '"' : '') + '></label>' +
       '<div id="bres" class="bres"></div>' +
       '<p class="muted small" style="margin:6px 0 0">New customer? <a href="#/new" id="bnew">Add them first</a> — you can book the inspection on the same screen.</p>' +
       '<div id="bjobs"></div>' +
-      '<label class="f" style="margin-top:12px">Inspection date &amp; time<input name="when" type="datetime-local" value="' + esc(when) + '" required></label>' +
+      '<div class="f insp-f" style="margin-top:12px"><span>Inspection date &amp; arrival window</span><div class="insp3">' +
+        '<input name="bdate" type="date" aria-label="Inspection date" value="' + esc(when.slice(0, 10)) + '" required>' +
+        timeSelect('bfrom', when.slice(11, 16), { label: 'Arrival window from', required: true }) +
+        '<span class="to" aria-hidden="true">to</span>' +
+        timeSelect('bto', until, { label: 'Arrival window to', blank: '—' }) + '</div>' +
+        '<span class="hint" style="font-weight:400">Pick “—” as the second time for one set time.</span></div>' +
       '<label class="check" style="margin-top:12px"><input type="checkbox" name="confirm" checked> <span id="bconf">Email the customer a confirmation</span></label>' +
       '<p class="err" id="berr"></p>' +
       '<div class="row"><button class="btn primary" id="bsave">Book inspection</button><button type="button" class="btn" data-close>Cancel</button></div></form>';
@@ -988,6 +1062,7 @@
     let picked = preset || null, userUnticked = false;
     $('#bnew', m).onclick = () => closeModal();
     f.confirm.addEventListener('change', () => { userUnticked = !f.confirm.checked; });
+    linkWindow(f.bfrom, f.bto);
     const draw = () => {
       const q = f.q.value.trim().toLowerCase(), dg = q.replace(/\D/g, '');
       const hits = picked ? [] : S.customers.filter((c) => q && (c.name.toLowerCase().includes(q) || (c.address || '').toLowerCase().includes(q) || (dg.length >= 3 && String(c.phone).replace(/\D/g, '').includes(dg)))).slice(0, 6);
@@ -1008,22 +1083,24 @@
       e.preventDefault();
       const err = $('#berr', m); err.textContent = '';
       if (!picked) { err.textContent = 'Pick a customer from the list.'; f.q.focus(); return; }
-      if (!f.when.value) { err.textContent = 'Pick the date and time.'; return; }
+      if (!f.bdate.value || !f.bfrom.value) { err.textContent = 'Pick the date and the time.'; return; }
+      const at = f.bdate.value + 'T' + f.bfrom.value.slice(0, 5), end = String(f.bto.value || '').slice(0, 5);
+      if (end && end <= f.bfrom.value.slice(0, 5)) { err.textContent = 'The arrival window must end after it starts (or leave the second time empty).'; f.bto.focus(); return; }
       const jobId = ($('input[name=job]:checked', f) || {}).value || '';
       const old = S.jobs.find((x) => x.id === jobId);
       const btn = $('#bsave', m); btn.disabled = true; btn.textContent = 'Booking…';
       try {
-        const job = old ? { id: old.id, customerId: picked.id, inspectionAt: f.when.value, stage: old.stage === 'lead' ? 'inspection' : old.stage }
-          : { customerId: picked.id, title: 'Attic inspection', stage: 'inspection', inspectionAt: f.when.value, owner: picked.owner || S.user.id };
+        const job = old ? { id: old.id, customerId: picked.id, inspectionAt: at, inspectionEnd: end, stage: old.stage === 'lead' ? 'inspection' : old.stage }
+          : { customerId: picked.id, title: 'Attic inspection', stage: 'inspection', inspectionAt: at, inspectionEnd: end, owner: picked.owner || S.user.id };
         const out = await api('saveJob', { job });
         if (old) Object.assign(old, out.job); else S.jobs.push(out.job);
         ensurePhotoLink(old || out.job).catch(() => {});
         saveCache(); delete S.activity[picked.id];
         const sendIt = f.confirm.checked;
         closeModal();
-        S.calDay = f.when.value.slice(0, 10); S.calDate = S.calDay;
+        S.calDay = at.slice(0, 10); S.calDate = S.calDay;
         render();
-        toast('Inspection booked: ' + picked.name + ', ' + fmtDateTime(out.job.inspectionAt));
+        toast('Inspection booked: ' + picked.name + ', ' + fmtInsp(out.job));
         if (sendIt) openCompose(picked, out.job, { template: 'insp' });
       } catch (e2) { btn.disabled = false; btn.textContent = 'Book inspection'; err.textContent = e2.message; }
     });
@@ -2336,7 +2413,7 @@
   const TEXTS = {
     blank: { name: 'Blank', make: (c) => 'Hi ' + firstName(c) + ', ' },
     reminder: { name: 'Inspection reminder', make: (c, j) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Just a reminder about your attic inspection ' +
-      (j && j.inspectionAt ? (j.inspectionAt.slice(0, 10) === todayStr() ? 'today' : longDate(j.inspectionAt)) + ' at ' + timeOf(j.inspectionAt) : 'soon') + '. Please make sure we can get to the attic opening. See you then!' },
+      (j && inspStartOf(j) ? dayWord(j.inspectionAt) + ' ' + inspAtText(j) : 'soon') + '. Please make sure we can get to the attic opening. See you then!' },
     onway: { name: 'On our way', make: (c) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. We are on our way and should be there in about ' + (c.driveMin ? driveLabel(c.driveMin) : '30 minutes') + '.' },
     followup: { name: 'Proposal follow-up', make: (c) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Just checking in on the proposal I emailed you. Any questions I can answer?' },
     sign: { name: 'Agreement signing link', make: (c, j) => 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is the link to review and sign your service agreement on your phone: ' + (j && j.agreementId ? signLinkOf(j.agreementId) : '[link]') },
@@ -2402,7 +2479,7 @@
     // An inspection whose time has passed (even earlier today) needs a proposal, not a reminder.
     const insAt = j.inspectionAt ? parseLocal(j.inspectionAt) : null;
     const insPassed = !!insDay && (insDay < today || (insDay === today && j.inspectionAt.length > 10 && insAt && insAt.getTime() < Date.now()));
-    if (j.stage === 'inspection' && insDay && !insPassed && (insDay === today || insDay === inDays(1))) out.push({ kind: 'reminder', text: 'Inspection ' + (insDay === today ? 'today' : 'tomorrow') + ' at ' + timeOf(j.inspectionAt) + ' — send a reminder' });
+    if (j.stage === 'inspection' && insDay && !insPassed && (insDay === today || insDay === inDays(1))) out.push({ kind: 'reminder', text: 'Inspection ' + (insDay === today ? 'today' : 'tomorrow') + ' ' + inspAtText(j) + ' — send a reminder' });
     if (j.stage === 'inspection' && insPassed) out.push({ kind: 'proposal', text: 'Inspection done? Send the proposal' });
     if (j.stage === 'proposal') {
       const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId];
@@ -2673,7 +2750,7 @@
     app.innerHTML = inspHeader({ title: 'Inspection', label: 'AtticSafe', back: '#/board', backLabel: 'CRM' }) +
       '<main class="ip-body">' +
       '<h2 class="ip-h">Today’s inspections</h2>' +
-      (todays.length ? todays.map((j) => { const c = custById(j.customerId); return c ? row(j, c, timeOf(j.inspectionAt) || 'Today') : ''; }).join('') : '<p class="muted">No inspections booked for today.</p>') +
+      (todays.length ? todays.map((j) => { const c = custById(j.customerId); return c ? row(j, c, inspShort(j) || 'Today') : ''; }).join('') : '<p class="muted">No inspections booked for today.</p>') +
       '<h2 class="ip-h" style="margin-top:22px">Other open customers</h2>' +
       '<input class="ip-search" id="ip-q" type="search" placeholder="Search name, address, phone" aria-label="Search customers" value="' + esc(S.inspQ || '') + '">' +
       '<div id="ip-others">' + others.map((x) => row(x.j, x.c, x.j.inspectionAt ? new Date(parseLocal(x.j.inspectionAt)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '—')).join('') + '</div>' +
