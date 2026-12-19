@@ -392,3 +392,18 @@ i.insp { background: var(--blue-soft); border: 1px solid #7da7c4; } i.job { back
 .wd-add .btn { height: 44px; }
 .warn { color: #8a4b00; background: #fff6e0; border-radius: 8px; padding: 8px 10px; }
 @media (max-width: 700px) { .wd-add { grid-template-columns: 1fr 1fr; } .wd-add .wd-note, .wd-add .btn { grid-column: 1 / -1; } }
+
+/* iPhone (Safari): date and time boxes have a built-in minimum width and spill into their neighbours.
+   These rules make them shrink to their column like the other fields. */
+.f input[type=date], .f input[type=datetime-local], .f input[type=time] {
+  -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; line-height: 42px;
+}
+.f input::-webkit-date-and-time-value { text-align: left; margin: 0; }
+.f input::-webkit-datetime-edit { padding: 0; }
+.grid > *, .wd-add > * { min-width: 0; }
+@media (max-width: 760px) {
+  /* Inspection date & time is long ("Dec 18, 2026, 10:00 AM"): give it the whole row on phones. */
+  .grid > label.f:has(input[type=datetime-local]) { grid-column: 1 / -1; }
+  /* 16px stops iPhone from zooming in when a box is tapped. */
+  .f input, .f select, .f textarea { font-size: 16px; }
+}
