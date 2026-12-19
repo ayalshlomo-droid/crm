@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '1.6.3';
+  const APP_VERSION = '1.7.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -32,6 +32,12 @@
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
   const money = (v) => (v === '' || v == null || isNaN(Number(v)) ? '' : '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+  const plusMoney = (v) => { const n = Number(v) || 0; return (n < 0 ? '-' : '+') + money(Math.abs(n)); };
+  // Change orders: extra work found after the job started. Only signed ones count toward the total.
+  function coList(j) { return j && Array.isArray(j.changeOrders) ? j.changeOrders : []; }
+  function coAdded(j) { return coList(j).filter((o) => o.signedAt).reduce((t, o) => t + (Number(o.price) || 0), 0); }
+  function totalOf(j) { return j.price !== '' && j.price != null ? (Number(j.price) || 0) + coAdded(j) : (coAdded(j) || ''); }
+  function finalBalance(j) { const t = totalOf(j); return t === '' ? '' : t - (Number(j.deposit) || 0); }
   const userName = (id) => { const u = S.users.find((x) => x.id === id); return u ? u.name : ''; };
   const custById = (id) => S.customers.find((c) => c.id === id);
   const jobsOf = (cid) => S.jobs.filter((j) => j.customerId === cid).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
@@ -201,11 +207,11 @@
     switch (j.stage) {
       case 'lead': { const c = custById(j.customerId); return (c && c.source ? c.source + ' · ' : '') + ago(j.stageAt || j.createdAt); }
       case 'inspection': return j.inspectionAt ? fmtDateTime(j.inspectionAt) : 'No inspection time yet';
-      case 'proposal': { const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId]; return [money(j.price), 'sent ' + ago(j.stageAt), ag && ag.opens ? 'opened ' + ag.opens + '×' : ''].filter(Boolean).join(' · '); }
+      case 'proposal': { const ag = j.agreementId && S.signRecs && S.signRecs[j.agreementId]; return [money(totalOf(j)), 'sent ' + ago(j.stageAt), ag && ag.opens ? 'opened ' + ag.opens + '×' : ''].filter(Boolean).join(' · '); }
       case 'signed': { const n = nextWorkDay(j); return n ? 'Work ' + wdShort(n) : 'Signed ' + ago(j.stageAt) + ' · pick work days'; }
       case 'scheduled': { const n = nextWorkDay(j), l = wdList(j); return n ? 'Next: ' + wdShort(n) + (n.time ? ' · ' + hhmm(n.time) : '') + (l.length > 1 ? ' (' + l.length + ' days)' : '') : (l.length ? 'Work days done' : 'No work days yet'); }
-      case 'completed': return [money(j.price), j.endDate ? 'done ' + fmtDate(j.endDate) : ''].filter(Boolean).join(' · ') || 'Done';
-      case 'paid': return money(j.price) || 'Paid';
+      case 'completed': return [money(totalOf(j)), j.endDate ? 'done ' + fmtDate(j.endDate) : ''].filter(Boolean).join(' · ') || 'Done';
+      case 'paid': return money(totalOf(j)) || 'Paid';
       case 'lost': return 'Lost ' + ago(j.stageAt);
       default: return '';
     }
@@ -249,7 +255,7 @@
       '<div class="board-wrap"><div class="board">' +
       cols.map((col) => {
         const list = jobs.filter((j) => j.stage === col.id).sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : 1));
-        const total = list.reduce((s, j) => s + (Number(j.price) || 0), 0);
+        const total = list.reduce((s, j) => s + (Number(totalOf(j)) || 0), 0);
         return '<section class="col" data-stage="' + col.id + '" aria-label="' + esc(col.name) + '">' +
           '<div class="col-head"><h2>' + esc(col.name) + '</h2><span class="count">' + list.length + '</span></div>' +
           (total && ['proposal', 'signed', 'scheduled', 'completed'].indexOf(col.id) >= 0 ? '<div class="col-sum">' + money(total) + '</div>' : '') +
@@ -424,7 +430,10 @@
   }
 
   function jobForm(j) {
-    const bal = j.price !== '' && j.price != null ? (Number(j.price) || 0) - (Number(j.deposit) || 0) : '';
+    const bal = finalBalance(j);
+    const cos = coList(j), waiting = cos.filter((o) => !o.signedAt).length;
+    const coNote = cos.length ? '<div class="f span3 co-note" id="conote">' + (coAdded(j) || cos.some((o) => o.signedAt) ? 'Change orders ' + esc(plusMoney(coAdded(j))) + ' · new total <b>' + esc(money(totalOf(j))) + '</b> · the balance includes them' : 'No signed change orders yet') +
+      (waiting ? ' · ' + waiting + ' waiting for signature (not counted)' : '') + '</div>' : '';
     return '<form id="jform" data-job="' + esc(j.id) + '" novalidate>' +
       '<div class="grid g3" style="margin-top:18px">' +
         '<label class="f span2">Job name<input name="title" value="' + esc(j.title) + '" autocomplete="off"></label>' +
@@ -432,9 +441,9 @@
         '<label class="f">Inspection date &amp; time<input name="inspectionAt" type="datetime-local" value="' + esc(j.inspectionAt) + '"></label>' +
         '<label class="f">Expected start <span class="hint">on the agreement</span><input name="jobDate" type="date" value="' + esc(j.jobDate) + '"></label>' +
         '<label class="f">Expected completion <span class="hint">on the agreement</span><input name="endDate" type="date" value="' + esc(j.endDate) + '"></label>' +
-        '<label class="f">Price<input name="price" inputmode="decimal" value="' + esc(j.price ? money(j.price) : '') + '" placeholder="$0" autocomplete="off"></label>' +
+        '<label class="f">' + (cos.length ? 'Original price' : 'Price') + '<input name="price" inputmode="decimal" value="' + esc(j.price ? money(j.price) : '') + '" placeholder="$0" autocomplete="off"></label>' +
         '<label class="f">Deposit<input name="deposit" inputmode="decimal" value="' + esc(j.deposit ? money(j.deposit) : '') + '" placeholder="$0" autocomplete="off"></label>' +
-        '<div class="f"><span>Balance due</span><div class="balance" id="bal">' + (bal === '' ? '—' : money(bal)) + '</div></div>' +
+        '<div class="f"><span>Balance due</span><div class="balance" id="bal">' + (bal === '' ? '—' : money(bal)) + '</div></div>' + coNote +
         '<label class="f span3">Scope of work<textarea name="scope" placeholder="What we’re doing on this job — goes into the agreement later">' + esc(j.scope) + '</textarea></label>' +
         '<label class="f">Handled by<select name="owner">' + S.users.map((u) => '<option value="' + esc(u.id) + '"' + (j.owner === u.id ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select></label>' +
       '</div>' +
@@ -517,7 +526,7 @@
       jf.addEventListener('change', markDirty);
       const upd = () => {
         const p = Number(String(jf.price.value).replace(/[$,\s]/g, '')), d = Number(String(jf.deposit.value).replace(/[$,\s]/g, ''));
-        $('#bal').textContent = jf.price.value.trim() ? money((p || 0) - (d || 0)) : '—';
+        $('#bal').textContent = jf.price.value.trim() || coAdded(cur) ? money((p || 0) + coAdded(cur) - (d || 0)) : '—';
       };
       jf.price.addEventListener('input', upd); jf.deposit.addEventListener('input', upd);
       jf.addEventListener('submit', async (e) => {
@@ -1381,6 +1390,19 @@
           delete S.activity[j.customerId];
           toast((custById(j.customerId) || {}).name + ' signed the agreement ✓');
         }
+        const cos = coList(j), newly = [];
+        cos.forEach((o) => { const r = map[o.id]; if (r && r.status === 'signed' && !o.signedAt) { o.signedAt = new Date(r.signedAt || Date.now()).toISOString(); o.signedName = r.signedName || ''; newly.push(o); } });
+        if (newly.length) {
+          try {
+            const out = await api('saveJob', { job: { id: j.id, customerId: j.customerId, changeOrders: cos }, quiet: true });
+            Object.assign(j, out.job); saveCache();
+            for (const o of newly) {
+              await api('addNote', { customerId: j.customerId, jobId: j.id, type: 'signed', text: 'Customer signed change order #' + o.no + ' (' + plusMoney(o.price) + ') · new total ' + money(totalOf(j)) }).catch(() => {});
+              toast((custById(j.customerId) || {}).name + ' signed change order #' + o.no + ' ✓');
+            }
+            delete S.activity[j.customerId];
+          } catch (e) { newly.forEach((o) => { o.signedAt = ''; }); }
+        }
         const rp = j.reportId && map[j.reportId];
         if (rp && rp.status === 'signed' && ['lead', 'inspection', 'proposal', 'signed', 'scheduled'].indexOf(j.stage) >= 0) {
           await setStage(j.id, 'completed', { quiet: true });
@@ -1566,10 +1588,52 @@
       }
       w.y -= 6;
     }
+    const cos = coList(j).filter((o) => o.signedAt).sort((a, b) => a.no - b.no);
+    if (cos.length) {
+      w.heading('CHANGE ORDERS');
+      cos.forEach((o) => {
+        w.ensure(30);
+        w.text('Change Order #' + o.no + ' - signed ' + new Date(o.signedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ': ' + plusMoney(o.price), { font: w.F.bold, size: 10, lh: 14 });
+        w.text(o.work || '-', { size: 9.5, lh: 12.5, x: w.M + 12, after: 4 });
+      });
+    }
     w.heading('FINAL PAYMENT SUMMARY');
-    w.rows([['Total Project Cost', money(j.price) || '-'], ['Deposit Previously Paid', money(j.deposit) || '$0'], ['Balance Paid Today', money(balanceOf(j)) || '-']], w.M, w.W - 2 * w.M);
+    w.rows((cos.length ? [['Original Contract Price', money(j.price) || '$0'], ['Change Orders', plusMoney(coAdded(j))]] : [])
+      .concat([['Total Project Cost', money(totalOf(j)) || '-'], ['Deposit Previously Paid', money(j.deposit) || '$0'], ['Balance Paid Today', money(finalBalance(j)) || '-']]), w.M, w.W - 2 * w.M);
     w.y -= 6;
     w.finePrint(st.reportFinePrint);
+    const fields = w.signatures(S.user);
+    return w.finish(fields);
+  }
+
+  // Change order PDF: what we found, the extra work, and Current total + this change = New total.
+  async function buildChangeOrder(c, j, co) {
+    const st = S.settings || {};
+    const w = await pdfWriter(st.footerLine);
+    w.header('CHANGE ORDER #' + co.no);
+    const colW = (w.W - 2 * w.M - 20) / 2, yStart = w.y;
+    w.rows([['Owner', c.name], ['Property Address', c.address], ['Phone', c.phone], ['Email', c.email]], w.M, colW);
+    const yLeft = w.y; w.y = yStart;
+    const ag = j.agreementId && S.signRecs[j.agreementId];
+    const day = (t) => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    w.rows([['Contract / Job #', j.jobNo], ['Original Agreement', ag && ag.signedAt ? 'signed ' + day(ag.signedAt) : '-'], ['Change Order Date', day(Date.now())], ['Contractor', st.companyLine]], w.M + colW + 20, colW);
+    w.y = Math.min(yLeft, w.y) - 6;
+    if (String(co.found || '').trim()) { w.heading('WHAT WE FOUND'); w.text(co.found, { size: 10, lh: 13.5, after: 4 }); }
+    w.heading('ADDITIONAL WORK');
+    w.text(co.work || '-', { size: 10, lh: 13.5, after: 4 });
+    w.ensure(56); w.y -= 8;
+    const before = totalOf(j) === '' ? 0 : totalOf(j), add = Number(co.price) || 0;
+    const boxes = [['Current Contract Total', money(before) || '$0'], ['This Change Order', plusMoney(add)], ['New Contract Total', money(before + add)]];
+    const bw = (w.W - 2 * w.M - 16) / 3;
+    boxes.forEach(([k, v], i) => {
+      const x = w.M + i * (bw + 8);
+      w.page.drawRectangle({ x, y: w.y - 40, width: bw, height: 40, borderColor: w.L.rgb(0.8, 0.84, 0.87), borderWidth: 0.8 });
+      w.page.drawText(k, { x: x + 8, y: w.y - 15, size: 8.5, font: w.F.reg, color: w.gray });
+      w.page.drawText(pdfText(v), { x: x + 8, y: w.y - 32, size: 13, font: w.F.bold, color: i === 2 ? w.navy : w.ink });
+    });
+    w.y -= 52;
+    w.text('The amount of this change order is added to the balance due upon completion. All other terms of the original Service Agreement stay the same. ' +
+      'By signing, the customer approves the additional work and price above.', { size: 9.5, lh: 12.5, after: 6 });
     const fields = w.signatures(S.user);
     return w.finish(fields);
   }
@@ -1657,6 +1721,7 @@
       row('Proposal', { text: last ? 'Sent ' + new Date(last.sentAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' by ' + userName(last.by) + (last.price ? ' · ' + money(last.price) : '') + (props.length > 1 ? ' · ' + props.length + ' sent' : '') : 'Not sent yet' },
         (last ? '<button type="button" class="btn" data-doc="viewprop">View</button>' : '') + '<a class="btn' + (last ? '' : ' primary') + '" href="#/c/' + esc(c.id) + '/j/' + esc(j.id) + '/proposal">' + (last ? 'Write a new one' : 'Write proposal') + '</a>') +
       row('Service agreement', ag, signBtns(ag, 'agreement')) +
+      coRowsHtml(c, j, ag, row) +
       row('Completion report', rp, signBtns(rp, 'report')) +
       (j.stage === 'completed' || j.stage === 'paid' ? row('Review request', { state: j.reviewAt ? 'signed' : 'none', text: j.reviewAt ? '✓ Asked ' + new Date(j.reviewAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Not asked yet' },
         (smsNumber(c) ? '<button type="button" class="btn" data-doc="revtext">Text</button>' : '') + (knownEmails(c).length ? '<button type="button" class="btn" data-doc="revmail">Email</button>' : '')) : '');
@@ -1664,8 +1729,50 @@
     const rf = $('#docs-refresh'); if (rf) rf.onclick = () => loadDocs(c, j, true);
   }
 
+  // "Change orders" row (once the job is signed) plus one row per change order.
+  function coRowsHtml(c, j, ag, row) {
+    const cos = coList(j).slice().sort((a, b) => a.no - b.no);
+    const canMake = ag.state === 'signed' || ['signed', 'scheduled', 'completed', 'paid'].indexOf(j.stage) >= 0;
+    if (!canMake && !cos.length) return '';
+    const day = (t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const head = row('Change orders', { state: coAdded(j) ? 'signed' : 'none', text: cos.some((o) => o.signedAt) ? 'Signed changes ' + plusMoney(coAdded(j)) + ' · new total ' + money(totalOf(j)) : cos.length ? 'Waiting for the customer to sign' : 'Found extra work? Make a change order for the customer to sign.' },
+      canMake ? '<button type="button" class="btn' + (cos.length ? '' : ' primary') + '" data-doc="new" data-kind="co">New change order</button>' : '');
+    return head + cos.map((o) => {
+      const r = S.signRecs[o.id];
+      const st = o.signedAt ? { state: 'signed', text: '✓ Signed by ' + (o.signedName || c.name) + ' · ' + day(o.signedAt), rec: r } : docStatus(o.id);
+      const a = ' data-kind="co" data-co="' + esc(o.id) + '"';
+      let btns = '';
+      if (st.state === 'signed') btns = r && r.signedUrl ? '<a class="btn" href="' + esc(r.signedUrl) + '" target="_blank" rel="noopener">View signed PDF</a>' : '';
+      else if (st.state === 'sent') btns = '<button type="button" class="btn" data-doc="open"' + a + '>Sign on this phone</button><button type="button" class="btn" data-doc="copy"' + a + '>Copy link</button>' +
+        (c.email ? '<button type="button" class="btn" data-doc="email"' + a + '>Email again</button>' : '') + '<button type="button" class="btn link danger-link" data-doc="cocancel"' + a + '>Cancel</button>';
+      else if (st.state !== 'loading') btns = '<button type="button" class="btn link danger-link" data-doc="cocancel"' + a + '>Remove</button>';
+      return '<div class="co-sub">' + row('Change order #' + o.no + ' · ' + esc(plusMoney(o.price)), st, btns) + '</div>';
+    }).join('');
+  }
+
   async function docAction(c, j, what, kind, btn) {
-    const id = kind === 'report' ? j.reportId : j.agreementId;
+    const id = kind === 'report' ? j.reportId : kind === 'co' ? btn.dataset.co : j.agreementId;
+    if (kind === 'co' && what === 'new') return openChangeOrder(c, j);
+    if (kind === 'co' && what === 'cocancel') {
+      const o = coList(j).find((x) => x.id === id); if (!o) return;
+      if (!confirm('Cancel change order #' + o.no + '? Its signing link will stop working.')) return;
+      try {
+        if (S.signRecs[id] && S.signRecs[id].status === 'sent') await sapi('turnOff', { id }).catch(() => {});
+        const out = await api('saveJob', { job: { id: j.id, customerId: c.id, changeOrders: coList(j).filter((x) => x.id !== id) }, quiet: true });
+        Object.assign(j, out.job); saveCache();
+        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Change order #' + o.no + ' canceled' }).catch(() => {});
+        delete S.activity[c.id];
+        toast('Change order #' + o.no + ' canceled');
+        renderCustomer(c.id, j.id);
+      } catch (e) { toast(e.message, { bad: true }); }
+      return;
+    }
+    if (kind === 'co' && what === 'email') {
+      const o = coList(j).find((x) => x.id === id); if (!o) return;
+      if (!confirm('Email change order #' + o.no + ' to ' + c.email + ' again?')) return;
+      try { await api('sendChangeOrder', { customerId: c.id, jobId: j.id, coId: id, to: [c.email], signLink: signLinkOf(id) }); toast('Change order emailed to ' + c.email); delete S.activity[c.id]; loadTimeline(c.id); } catch (e) { toast(e.message, { bad: true }); }
+      return;
+    }
     if (what === 'viewprop') {
       const p = (S.proposals[c.id] || []).find((x) => x.jobId === j.id);
       if (p) openModal(p.title, '<p class="muted small" style="margin:0 0 10px">Sent ' + esc(new Date(p.sentAt).toLocaleString('en-US')) + ' by ' + esc(userName(p.by)) + ' to ' + esc(p.to) + (p.price ? ' · ' + esc(money(p.price)) : '') + '</p><div class="propview">' + esc(p.body) + '</div>');
@@ -1717,7 +1824,9 @@
       (all.length ? '<label class="check" style="margin-top:12px"><input type="checkbox" name="plink" checked><span>Add the link to all the photos (Before, During and After) — ' + nPh + ' photo' + (nPh === 1 ? '' : 's') + (nVid ? ' and ' + nVid + ' video' + (nVid === 1 ? '' : 's') : '') +
           '<br><span class="muted small">When you send, every photo and video of this customer becomes visible on their photo page.</span></span></label>'
         : '<p class="muted small" style="margin:12px 0 0">No photos for this customer yet, so the report has no photo link.</p>') +
-      '<div class="grid g3" style="margin-top:12px"><div class="f"><span>Total</span><div class="balance">' + esc(money(j.price) || '—') + '</div></div><div class="f"><span>Deposit paid</span><div class="balance">' + esc(money(j.deposit) || '$0') + '</div></div><div class="f"><span>Balance paid today</span><div class="balance">' + esc(money(balanceOf(j)) || '—') + '</div></div></div>' +
+      '<div class="grid g3" style="margin-top:12px"><div class="f"><span>Total</span><div class="balance">' + esc(money(totalOf(j)) || '—') + '</div></div><div class="f"><span>Deposit paid</span><div class="balance">' + esc(money(j.deposit) || '$0') + '</div></div><div class="f"><span>Balance paid today</span><div class="balance">' + esc(money(finalBalance(j)) || '—') + '</div></div></div>' +
+      (coList(j).some((o) => o.signedAt) ? '<p class="small" style="margin:8px 0 0">Includes ' + coList(j).filter((o) => o.signedAt).map((o) => 'change order #' + o.no + ' (' + esc(plusMoney(o.price)) + ')').join(', ') + ' — listed in the report.</p>' : '') +
+      (coList(j).some((o) => !o.signedAt) ? '<p class="small warn-text" style="margin:8px 0 0">' + coList(j).filter((o) => !o.signedAt).map((o) => 'Change order #' + o.no).join(', ') + ' is not signed yet, so it is not in the total.</p>' : '') +
       '<p class="muted small">Prices come from the job. Change them on the job card if needed.</p>' +
       '<p class="err" id="rerr"></p>' +
       '<div class="row"><button type="button" class="btn" id="rprev">Preview PDF</button><span class="spacer"></span>' +
@@ -1768,6 +1877,74 @@
     $('#rnow', m).onclick = (e) => run(e.currentTarget, 'now');
     if ($('#rmail', m)) $('#rmail', m).onclick = (e) => run(e.currentTarget, 'email');
     if (previewOnly) run($('#rprev', m), 'preview');
+  }
+
+  // New change order: what we found, the extra work and the added price → a PDF the customer signs in the signing app.
+  async function openChangeOrder(c, j) {
+    const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the change order has the right details.', { bad: true }); return; }
+    let st = j.photoJobId && S.photos[j.photoJobId];
+    if (j.photoJobId && !st) {
+      try { const r = await papi('jobPhotos', { jobId: j.photoJobId }, 60000); st = S.photos[j.photoJobId] = { list: r.job.photos || [], token: r.job.shareToken || '', url: r.job.url, at: Date.now(), filter: 'all' }; } catch (e) { st = null; }
+    }
+    const nAll = st ? st.list.length : 0;
+    const no = coList(j).reduce((m, o) => Math.max(m, o.no || 0), 0) + 1;
+    const before = Number(totalOf(j)) || 0;
+    const html = '<form id="coform">' +
+      '<label class="f">What we found <span class="hint">optional</span><textarea name="found" rows="3" placeholder="e.g. Rotted roof decking above the garage, about 40 sq ft"></textarea></label>' +
+      '<label class="f" style="margin-top:10px">Additional work<textarea name="work" rows="4" placeholder="e.g. Replace damaged decking and seal the area"></textarea></label>' +
+      '<div class="grid g3" style="margin-top:10px"><label class="f">Added price <span class="hint">use a minus for a credit</span><input name="price" inputmode="decimal" placeholder="$0" autocomplete="off"></label>' +
+        '<div class="f"><span>Current total</span><div class="balance">' + esc(money(before) || '$0') + '</div></div>' +
+        '<div class="f"><span>New total</span><div class="balance" id="conew">' + esc(money(before) || '$0') + '</div></div></div>' +
+      '<p class="muted small" style="margin:6px 0 0">The added price goes onto the balance due at completion. It counts only after the customer signs.</p>' +
+      (nAll ? '<label class="check" style="margin-top:12px"><input type="checkbox" name="plink"><span>Email the link to the photos too<br><span class="muted small">Every photo and video of this customer becomes visible on their photo page.</span></span></label>' : '') +
+      '<p class="err" id="coerr"></p>' +
+      '<div class="row"><button type="button" class="btn" id="coprev">Preview PDF</button><span class="spacer"></span>' +
+      '<button type="button" class="btn" id="conow">Sign now on this phone</button>' + (c.email ? '<button type="button" class="btn primary" id="comail">Email to ' + esc(c.email) + '</button>' : '') + '</div></form>';
+    const m = openModal('Change order #' + no + ' · ' + c.name, html, { sticky: true });
+    m.querySelector('.modal').classList.add('wide');
+    const f = $('#coform', m);
+    const amount = () => { const s = String(f.price.value).replace(/[$,\s]/g, ''); return s === '' || s === '-' ? NaN : Number(s); };
+    f.price.addEventListener('input', () => { const a = amount(); $('#conew', m).textContent = money(before + (isNaN(a) ? 0 : a)) || '$0'; });
+    const run = async (btn, mode) => {
+      const err = $('#coerr', m); err.textContent = '';
+      const co = { no, found: f.found.value.trim(), work: f.work.value.trim(), price: amount() };
+      if (!co.work) { err.textContent = 'Write the additional work.'; f.work.focus(); return; }
+      if (isNaN(co.price) || co.price === 0) { err.textContent = 'Enter the added price (a minus for a credit).'; f.price.focus(); return; }
+      if (mode !== 'preview' && !(await ensureMySig())) return;
+      const label = btn.textContent; $$('button', f).forEach((b) => { b.disabled = true; }); btn.textContent = 'Making the PDF…';
+      try {
+        const built = await buildChangeOrder(c, j, co);
+        if (mode === 'preview') { openPdf(built.bytes, 'Change Order ' + no + ' - ' + c.name + '.pdf'); return; }
+        btn.textContent = 'Sending…';
+        const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title: 'Change Order #' + no, scheduled: '', pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
+        const ag = r.agreement; S.signRecs[ag.id] = ag;
+        const list = coList(j).concat([{ id: ag.id, no, found: co.found, work: co.work, price: co.price, createdAt: new Date().toISOString(), by: S.user.id, signedAt: '', signedName: '' }]);
+        const out = await api('saveJob', { job: { id: j.id, customerId: c.id, changeOrders: list }, quiet: true });
+        Object.assign(j, out.job); saveCache();
+        await api('addNote', { customerId: c.id, jobId: j.id, type: 'doc', text: 'Change order #' + no + ' (' + plusMoney(co.price) + ') sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)') }).catch(() => {});
+        if (mode === 'email') {
+          let link = '';
+          if (f.plink && f.plink.checked && st) {
+            if (!st.token) st.token = (await papi('share', { jobId: j.photoJobId })).token;
+            const hidden = st.list.filter((p) => !p.shown);
+            for (let i = 0; i < hidden.length; i += 4) await Promise.all(hidden.slice(i, i + 4).map((p) => papi('setPhoto', { id: p.id, shown: true }).then(() => { p.shown = true; })));
+            link = customerUrl(st.token);
+            if ($('#ph-body')) drawPhotos(c, j);
+          }
+          await api('sendChangeOrder', { customerId: c.id, jobId: j.id, coId: ag.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: link });
+          toast('Change order #' + no + ' emailed to ' + c.email);
+        }
+        closeModal();
+        if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
+        delete S.activity[c.id];
+        renderCustomer(c.id, j.id);
+      } catch (e) { err.textContent = e.message; }
+      finally { if (document.body.contains(btn)) { $$('button', f).forEach((b) => { b.disabled = false; }); btn.textContent = label; } }
+    };
+    $('#coprev', m).onclick = (e) => run(e.currentTarget, 'preview');
+    $('#conow', m).onclick = (e) => run(e.currentTarget, 'now');
+    if ($('#comail', m)) $('#comail', m).onclick = (e) => run(e.currentTarget, 'email');
+    setTimeout(() => f.found.focus(), 50);
   }
 
   /* ---------------- proposal screen ---------------- */
