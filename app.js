@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.2.2';
+  const APP_VERSION = '2.3.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -15,7 +15,7 @@
   ];
   const STAGE_NAME = { lost: 'Lost' };
   STAGES.forEach((s) => { STAGE_NAME[s.id] = s.name; });
-  const SOURCES = ['Facebook ad', 'Google', 'Website', 'Referral', 'Repeat customer', 'Yelp', 'Nextdoor', 'Other'];
+  const SOURCES = ['Facebook ad', 'Instagram ad', 'Google', 'Website', 'Referral', 'Repeat customer', 'Yelp', 'Nextdoor', 'Other'];
 
   const S = {
     pin: localStorage.getItem('crm.pin') || '',
@@ -197,6 +197,7 @@
     S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.settings = out.settings || S.settings; if (out.mySignature !== undefined) S.mySig = out.mySignature; S.loadedAt = Date.now();
     saveCache();
     if (!quiet || !isEditing()) render();
+    if (!S.leadsAt || Date.now() - S.leadsAt > 120000) loadLeads().catch(() => {}); // the "Leads" count in the menu
     syncSigned().then(() => { if (!isEditing() && /^#?\/?(board)?$/.test(location.hash.replace(/^#\/?/, '')) ) render(); });
   }
   function isEditing() { // don't re-draw under someone's fingers
@@ -218,6 +219,7 @@
         '<a href="#/board" class="' + (active === 'board' ? 'on' : '') + '">Board</a>' +
         '<a href="#/calendar" class="' + (active === 'calendar' ? 'on' : '') + '">Calendar</a>' +
         '<a href="#/customers" class="' + (active === 'customers' ? 'on' : '') + '">Customers</a>' +
+        '<a href="#/leads" class="' + (active === 'leads' ? 'on' : '') + '">Leads<span class="nav-badge" id="leads-badge"' + (newLeadCount() ? '' : ' hidden') + '>' + newLeadCount() + '</span></a>' +
         '<a href="#/inspect">Inspect</a>' +
         '<a href="#/new" class="' + (active === 'new' ? 'on' : '') + '">+ New</a>' +
       '</nav>' +
@@ -422,16 +424,20 @@
     const c = cid ? custById(cid) : null;
     if (cid && !c) return renderMissing();
     const isNew = !c;
-    const v = c || { owner: S.user.id, contacts: [] };
+    // "Add to CRM" from the Leads list: the form starts filled in (you add the address and the inspection time).
+    const lead = isNew && S.leadPrefill ? S.leadPrefill : null;
+    const v = c || (lead ? { owner: S.user.id, contacts: [], name: lead.name, phone: lead.phone, email: lead.email, source: lead.source, notes: leadNotes(lead) } : { owner: S.user.id, contacts: [] });
     const html =
-      '<a class="back" href="' + (isNew ? '#/board' : '#/c/' + esc(c.id)) + '">← ' + (isNew ? 'Back' : esc(c.name)) + '</a>' +
+      '<a class="back" href="' + (isNew ? (lead ? '#/leads' : '#/board') : '#/c/' + esc(c.id)) + '">← ' + (isNew ? (lead ? 'Leads' : 'Back') : esc(c.name)) + '</a>' +
       '<h1 style="margin:10px 0 16px">' + (isNew ? 'New customer' : 'Edit customer') + '</h1>' +
+      (lead ? '<div class="lead-from">From a lead · <b>' + esc(lead.from) + '</b> · ' + esc(leadWhen(lead.at)) + (lead.zip ? ' · Zip <b>' + esc(lead.zip) + '</b>' : '') +
+        '<span class="muted small"> — add the address they give you, and the inspection time if it’s booked.</span></div>' : '') +
       '<form id="cform" class="card" style="max-width:900px" novalidate>' +
       '<div class="grid g2">' +
         '<label class="f span2">Name *<input name="name" required value="' + esc(v.name) + '" autocomplete="off" placeholder="First and last name, or company"></label>' +
         '<label class="f">Phone<input name="phone" type="tel" value="' + esc(v.phone) + '" autocomplete="off"></label>' +
         '<label class="f">Email<input name="email" type="email" value="' + esc(v.email) + '" autocomplete="off"></label>' +
-        '<label class="f span2">Address<input name="address" value="' + esc(v.address) + '" autocomplete="off" placeholder="Street, City, TX ZIP"></label>' +
+        '<label class="f span2">Address<input name="address" value="' + esc(v.address) + '" autocomplete="off" placeholder="Street, City, TX ' + (lead && lead.zip ? esc(lead.zip) : 'ZIP') + '"></label>' +
         '<label class="f">Came from<select name="source"><option value="">—</option>' + SOURCES.concat(v.source && SOURCES.indexOf(v.source) < 0 ? [v.source] : []).map((s) => '<option' + (v.source === s ? ' selected' : '') + '>' + esc(s) + '</option>').join('') + '</select></label>' +
         '<label class="f">Handled by<select name="owner">' + S.users.map((u) => '<option value="' + esc(u.id) + '"' + (v.owner === u.id ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select></label>' +
       '</div>' +
@@ -492,6 +498,10 @@
         delete S.activity[out.customer.id];
         saveCache();
         form.dataset.dirty = '';
+        if (lead) { // the lead leaves the "new" list
+          S.leadPrefill = null;
+          markLead(lead, 'added', out.customer.id).catch(() => toast('Customer added — but the lead is still in the Leads list. Tap “Done” there.', { bad: true }));
+        }
         toast(isNew ? 'Customer added' : 'Saved');
         location.hash = '#/c/' + out.customer.id;
       } catch (e2) {
@@ -3696,6 +3706,118 @@
     $$('[data-edit]').forEach((b) => { b.onclick = () => { const [kind, id] = b.dataset.edit.split('|'); const list = kind === 'svc' ? L.services : kind === 'note' ? L.notes : L.findings; editor(kind, list.find((x) => x.id === id)); }; });
   }
 
+  /* ---------------- leads: Facebook / Instagram form Sheet + website form emails ----------------
+     Nothing goes into the CRM by itself. "Add to CRM" opens the New customer form filled in; "Not interested" hides the lead. */
+  const digits10 = (s) => { const d = String(s || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : ''; };
+  function leadMatch(l) { // a customer that already has this phone or email
+    const ph = digits10(l.phone), em = String(l.email || '').trim().toLowerCase();
+    if (!ph && !em) return null;
+    return S.customers.find((c) => (ph && [c.phone].concat((c.contacts || []).map((x) => x.phone)).some((x) => digits10(x) === ph)) ||
+      (em && [c.email].concat((c.contacts || []).map((x) => x.email)).some((x) => String(x || '').trim().toLowerCase() === em))) || null;
+  }
+  const newLeads = () => ((S.leads && S.leads.leads) || []).filter((l) => l.status === 'new');
+  const newLeadCount = () => newLeads().filter((l) => !leadMatch(l)).length;
+  function drawLeadBadge() {
+    const b = $('#leads-badge'); if (!b) return;
+    const n = newLeadCount(); b.textContent = n; b.hidden = !n;
+  }
+  async function loadLeads(fresh) {
+    const r = await api('leads', fresh ? { fresh: true } : {});
+    S.leads = r; S.leadsAt = Date.now();
+    drawLeadBadge();
+    return r;
+  }
+  async function markLead(l, status, customerId) {
+    await api('leadAction', { id: l.id, status, customerId: customerId || '', name: l.name, source: l.source });
+    l.status = status; l.customerId = customerId || ''; l.markedBy = S.user.id;
+    drawLeadBadge();
+  }
+  function leadWhen(iso) {
+    const d = new Date(iso); if (isNaN(d)) return '';
+    const days = Math.floor((new Date(todayStr() + 'T00:00') - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    const t = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return (days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })) + ', ' + t;
+  }
+  // The first message to a new lead (sent from Google Voice through the phone's share list).
+  function leadMessage(l) {
+    const first = String(l.name || '').trim().split(/\s+/)[0] || 'there';
+    const want = ((l.details || []).find((x) => x[0] === 'Interested in') || [])[1] || '';
+    const svc = !want || /more than one|other|not sure/i.test(want) ? 'our attic services' : want.toLowerCase().replace(/\bsanitation\b/, 'sanitizing');
+    const me = String((S.user && S.user.display) || (S.user && S.user.name) || '').trim().split(/\s+/)[0];
+    return 'Hi ' + first + '\nI received your inquiry about ' + svc + '\nHow can I help?\n' + me + '\nAttic Safe';
+  }
+  // Opens the phone's share list (pick Google Voice). Where there is none (a computer), the message is copied and Google Voice opens.
+  async function contactLead(l) {
+    const text = leadMessage(l);
+    if (navigator.share) {
+      try { await navigator.share({ text }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    let copied = false;
+    try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { /* not allowed */ }
+    if (copied) { toast('Message copied — paste it in Google Voice to ' + (l.phone || l.name)); window.open('https://voice.google.com/u/0/messages', '_blank', 'noopener'); }
+    else openModal('Message for ' + l.name, '<p class="muted small" style="margin:0 0 8px">Copy this into Google Voice' + (l.phone ? ' to <b>' + esc(l.phone) + '</b>' : '') + ':</p><textarea rows="6" readonly style="width:100%">' + esc(text) + '</textarea>');
+  }
+  function leadNotes(l) {
+    return ['Lead from ' + l.from + ' (' + leadWhen(l.at) + ')' + (l.zip ? ' · Zip ' + l.zip : '')].concat((l.details || []).filter((x) => !/^Ad$/.test(x[0])).map((x) => x[0] + ': ' + x[1])).join('\n');
+  }
+
+  function renderLeads() {
+    const st = S.leads;
+    const all = (st && st.leads) || [];
+    const fresh = all.filter((l) => l.status === 'new');
+    const known = fresh.filter((l) => leadMatch(l)), open = fresh.filter((l) => !leadMatch(l));
+    const done = all.filter((l) => l.status !== 'new').slice(0, 30);
+    const tel = (p) => String(p || '').replace(/[^\d+]/g, '');
+    const chip = (l) => '<span class="lead-src ' + (/Instagram/.test(l.from) ? 'ig' : /Facebook/.test(l.from) ? 'fb' : /Google/.test(l.from) ? 'gg' : 'web') + '">' + esc(l.from) + '</span>';
+    const card = (l) => {
+      const m = leadMatch(l);
+      return '<div class="card lead" data-lead="' + esc(l.id) + '">' +
+        '<div class="row lead-top"><b class="lead-name">' + esc(l.name) + '</b>' + chip(l) + '<span class="spacer"></span><span class="muted small">' + esc(leadWhen(l.at)) + '</span></div>' +
+        '<div class="lead-contact">' + (l.phone ? '<a href="tel:' + esc(tel(l.phone)) + '">' + esc(l.phone) + '</a>' : '') + (l.email ? '<a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a>' : '') +
+          (l.zip ? '<span>Zip ' + esc(l.zip) + '</span>' : '') + '</div>' +
+        ((l.details || []).length ? '<div class="lead-det">' + l.details.map((x) => '<div><span class="muted">' + esc(x[0]) + ':</span> ' + esc(x[1]) + '</div>').join('') + '</div>' : '') +
+        (m ? '<div class="lead-known">Already in the CRM: <a href="#/c/' + esc(m.id) + '">' + esc(m.name) + ' →</a></div>' : '') +
+        '<div class="row lead-btns">' +
+          '<button type="button" class="btn navy" data-lmsg="' + esc(l.id) + '">💬 Contact customer</button>' +
+          (l.link ? '<a class="btn link" href="' + esc(l.link) + '" target="_blank" rel="noopener">Facebook inbox</a>' : '') +
+          '<span class="spacer"></span>' +
+          (m ? '<button type="button" class="btn primary" data-ldone="' + esc(l.id) + '">Done — already in the CRM</button>'
+            : '<button type="button" class="btn link" data-lno="' + esc(l.id) + '">Not interested</button><button type="button" class="btn primary" data-ladd="' + esc(l.id) + '">Add to CRM</button>') +
+        '</div></div>';
+    };
+    const errs = st ? [st.sheetError, st.mailError].filter(Boolean) : [];
+    const html = '<div class="row" style="margin:6px 0 4px"><h1 style="margin:0">New leads</h1><span class="spacer"></span><button type="button" class="btn" id="lrefresh">↻ Check now</button></div>' +
+      '<p class="muted small" style="margin:0 0 14px">From the Facebook/Instagram lead form Sheet and the website form emails, last 30 days. Nothing goes into the CRM until you tap <b>Add to CRM</b>.</p>' +
+      errs.map((e) => '<div class="warn-box">' + esc(e) + '</div>').join('') +
+      (!st ? '<div class="muted" id="lloading">Looking for new leads…</div>'
+        : (open.length ? open.map(card).join('') : '<div class="card muted">No new leads right now.' + (st.at ? ' <span class="small">Checked ' + esc(leadWhen(st.at)) + '.</span>' : '') + '</div>') +
+          (known.length ? '<h2 style="margin:22px 0 8px">Already in the CRM <span class="muted small">(' + known.length + ')</span></h2>' + known.map(card).join('') : '') +
+          (done.length ? '<details class="lead-done"><summary>Handled (' + done.length + ')</summary>' + done.map((l) => '<div class="row lead-done-row"><span><b>' + esc(l.name) + '</b> ' + chip(l) + ' <span class="muted small">' + esc(leadWhen(l.at)) + ' · ' +
+              (l.status === 'added' ? 'added to the CRM' : 'not interested') + '</span></span><span class="spacer"></span>' +
+              (l.status === 'added' && l.customerId && custById(l.customerId) ? '<a class="btn small" href="#/c/' + esc(l.customerId) + '">Open</a>' : '') +
+              '<button type="button" class="btn small link" data-lback="' + esc(l.id) + '">Back to new</button></div>').join('') + '</details>' : ''));
+    app.innerHTML = shell('leads', html);
+    bindShell();
+    const byId = (id) => all.find((x) => x.id === id);
+    $('#lrefresh').onclick = async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…';
+      try { await loadLeads(true); if (location.hash === '#/leads') renderLeads(); } catch (err) { b.disabled = false; b.textContent = '↻ Check now'; toast(err.message, { bad: true }); }
+    };
+    $$('[data-lmsg]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.lmsg); if (l) contactLead(l); }; });
+    $$('[data-ladd]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.ladd); if (!l) return; S.leadPrefill = l; location.hash = '#/new'; }; });
+    const act = (sel, status, msg, withCust) => $$('[' + sel + ']').forEach((b) => { b.onclick = async () => {
+      const l = byId(b.getAttribute(sel)); if (!l) return;
+      b.disabled = true;
+      try { await markLead(l, status, withCust ? (leadMatch(l) || {}).id : ''); toast(msg); renderLeads(); }
+      catch (err) { b.disabled = false; toast(err.message, { bad: true }); }
+    }; });
+    act('data-lno', 'dismissed', 'Moved to Handled (not interested)');
+    act('data-ldone', 'added', 'Moved to Handled', true);
+    act('data-lback', 'new', 'Back in the new leads');
+    if (!st || Date.now() - (S.leadsAt || 0) > 60000) loadLeads().then(() => { if (location.hash === '#/leads' && !isEditing()) renderLeads(); }).catch((err) => { const el = $('#lloading'); if (el) el.textContent = 'Could not check for leads: ' + err.message; });
+  }
+
   function render() {
     if (!S.pin || !S.user) return renderLogin();
     const h = location.hash.replace(/^#\/?/, '');
@@ -3705,7 +3827,9 @@
     if (p[0] === 'settings') return p[1] === 'inspection' ? renderInspSettings() : renderSettings();
     if (p[0] === 'inspect') return p[1] ? renderInspect(p[1]) : renderInspectList();
     S.inspecting = false;
+    if (p[0] !== 'new') S.leadPrefill = null; // a lead fills the New customer form only right after "Add to CRM"
     if (p[0] === 'new') return renderCustomerForm('');
+    if (p[0] === 'leads') return renderLeads();
     if (p[0] === 'c' && p[1]) {
       if (p[2] === 'edit') return renderCustomerForm(p[1]);
       if (p[2] === 'j' && p[4] === 'proposal') return renderProposal(p[1], p[3]);
