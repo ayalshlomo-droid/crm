@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.1.0';
+  const APP_VERSION = '2.1.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2940,7 +2940,7 @@
   const INSP_R = ['R-38', 'R-49', 'R-60'];
   const INSP_SERVICES = [
     { id: 'excl', icon: 'paw', name: 'Wildlife exclusion', line: 'We make sure the animal is out, then seal the opening so it can’t come back.',
-      opts: [{ k: 'animal', label: 'Animal', c: ['Raccoon', 'Squirrel', 'Opossum', 'Rats/Mice', 'Other'] }, { k: 'method', label: 'Method', c: ['Door + cameras', 'Seal only'] }],
+      opts: [{ k: 'animal', label: 'Animal (pick all that apply)', multi: true, c: ['Raccoon', 'Squirrel', 'Opossum', 'Ringtail', 'Rats/Mice', 'Other'] }, { k: 'method', label: 'Method', c: ['Door + cameras', 'Seal only'] }],
       scope: 'Wildlife exclusion{animal}: install one-way exclusion door(s) and monitor with cameras; once the animal is no longer inside, seal the entry point(s). Attic work begins after the animal is out.',
       scope2: 'Wildlife exclusion{animal}: seal the entry point(s) once the animal is confirmed out.' },
     { id: 'remove', icon: 'remove', name: 'Insulation removal', line: 'Old, dirty or contaminated insulation comes out completely so the attic can be cleaned and re-insulated.',
@@ -3117,11 +3117,14 @@
       const sel = d.sel[v.id] || {};
       const types = [].concat(sel.type || []).filter(Boolean).map((x) => x.toLowerCase());
       const typeList = types.length > 1 ? types.slice(0, -1).join(', ') + ' and ' + types[types.length - 1] : types[0] || '';
+      // Animals: several can be picked (older inspections saved just one).
+      const animals = [].concat(sel.animal || []).filter(Boolean).map((x) => x.toLowerCase());
+      const animalList = animals.length > 1 ? animals.slice(0, -1).join(', ') + ' and ' + animals[animals.length - 1] : animals[0] || '';
       let tpl = v.id === 'excl' && sel.method === 'Seal only' ? (v.scope2 || v.scope) : v.scope;
       const typeTxt = v.id === 'remove' ? (typeList ? typeList + ' ' : '') : (typeList || 'fiberglass').replace(/^blown /, '');
       tpl = String(tpl || v.name || '')
         .replace(/\{type\}/g, typeTxt).replace(/\{r\}/g, sel.r || 'R-49').replace(/\{size\}/g, size).replace(/\{qty\}/g, sel.qty || '1')
-        .replace(/\{act\}/g, sel.act || 'Repair').replace(/\{animal\}/g, sel.animal ? ' (' + sel.animal.toLowerCase() + ')' : '');
+        .replace(/\{act\}/g, sel.act || 'Repair').replace(/\{animal\}/g, animalList ? ' (' + animalList + ')' : '');
       lines.push(tpl);
     });
     return lines.map((t, i) => (i + 1) + '. ' + t).join('\n');
