@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.4.4';
+  const APP_VERSION = '2.5.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -420,6 +420,41 @@
       '<button type="button" class="x" data-rm="' + i + '" aria-label="Remove this contact">×</button></div>';
   }
 
+  // Address suggestions while you type (Google Maps, through the CRM's server). Tap one — or ignore them and type the whole address yourself.
+  function attachAddrSuggest(inp) {
+    if (!inp) return;
+    const wrap = inp.parentElement;
+    wrap.classList.add('addr-wrap');
+    const box = document.createElement('div');
+    box.className = 'addr-sug'; box.hidden = true; box.setAttribute('role', 'listbox');
+    wrap.appendChild(box);
+    inp.setAttribute('autocomplete', 'off');
+    let timer = null, seq = 0, picked = '';
+    const close = () => { box.hidden = true; box.innerHTML = ''; };
+    const show = (list) => {
+      if (!list.length) { close(); return; }
+      box.innerHTML = list.map((x, i) => '<button type="button" class="addr-opt" role="option" data-i="' + i + '"><span class="addr-pin" aria-hidden="true">📍</span>' + esc(x.address) + '</button>').join('') +
+        '<div class="addr-foot">Not in the list? Just keep typing the full address.</div>';
+      box.hidden = false;
+      $$('.addr-opt', box).forEach((b) => {
+        b.onmousedown = (e) => e.preventDefault(); // keep the keyboard / focus on the address box
+        b.onclick = (e) => { e.preventDefault(); inp.value = list[Number(b.dataset.i)].address; picked = inp.value; close(); inp.dispatchEvent(new Event('input', { bubbles: true })); inp.focus(); };
+      });
+    };
+    inp.addEventListener('input', () => {
+      clearTimeout(timer);
+      const q = inp.value.trim();
+      if (q === picked || q.length < 6) { close(); return; }
+      timer = setTimeout(async () => {
+        const my = ++seq;
+        try { const r = await api('addrSuggest', { q }); if (my === seq && inp.value.trim() === q && document.activeElement === inp) show(r.list || []); }
+        catch (e) { close(); } // no suggestions — typing still works
+      }, 450);
+    });
+    inp.addEventListener('blur', () => setTimeout(close, 150));
+    inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  }
+
   function renderCustomerForm(cid) {
     const c = cid ? custById(cid) : null;
     if (cid && !c) return renderMissing();
@@ -460,6 +495,7 @@
     bindShell();
     const form = $('#cform');
     form.addEventListener('input', () => { form.dataset.dirty = '1'; });
+    attachAddrSuggest(form.address);
     if (isNew) form.name.focus();
     let n = (v.contacts || []).length;
     $('#add-contact').onclick = () => { $('#contacts').insertAdjacentHTML('beforeend', contactRow({}, n++)); form.dataset.dirty = '1'; };

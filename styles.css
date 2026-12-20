@@ -689,3 +689,11 @@ button.chip.on { background: var(--navy); border-color: var(--navy); color: #fff
 /* 2.4.4 — Lost tab + lead search */
 .lead-search { margin: 4px 0 0; }
 .lead.lost { border-left: 4px solid #b9c3ca; }
+
+/* 2.5.0 — address suggestions while typing */
+.addr-wrap { position: relative; }
+.addr-sug { position: absolute; left: 0; right: 0; top: 100%; margin-top: 4px; z-index: 40; background: #fff; border: 1px solid var(--line-strong, #cfd8de); border-radius: 12px; box-shadow: 0 10px 28px rgba(0,30,50,.18); overflow: hidden; }
+.addr-opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; min-height: 48px; padding: 10px 14px; border: 0; border-bottom: 1px solid #eef2f4; background: #fff; font-size: 15px; color: var(--text); cursor: pointer; overflow-wrap: anywhere; }
+.addr-opt:hover, .addr-opt:focus { background: var(--green-soft); }
+.addr-pin { flex: none; }
+.addr-foot { padding: 8px 14px; font-size: 12.5px; color: #5b7280; background: #f7f9fa; font-weight: 400; }
