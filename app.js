@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.4.0';
+  const APP_VERSION = '2.4.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2678,7 +2678,7 @@
       '<h2 style="margin-top:22px">Completion report</h2>' + fld('reportFinePrint', 'Acceptance text', 6) +
       '<h2 style="margin-top:22px">On every proposal</h2>' + fld('whyText', 'Why choose Attic Safe', 3) + fld('reviewsUrl', 'Reviews link') + fld('reviewRequestUrl', 'Review request link', 0, 'Sent when you ask a customer for a review') + fld('processUrl', 'Our process link') +
       fld('financingText', 'Financing text', 2) + fld('financingUrl', 'Financing application link') + fld('closingText', 'Closing line', 3, '{first} = the customer’s first name') +
-      '<h2 style="margin-top:22px" id="leadset">Lead messages</h2><p class="muted small" style="margin:4px 0 0">Sent with <b>💬 Send message</b> on the Leads screen (through Google Voice). {first} = their first name, {service} = what they asked about, {me} = your name (Eli / Owen).</p>' +
+      '<h2 style="margin-top:22px" id="leadset">Lead messages</h2><p class="muted small" style="margin:4px 0 0">Copied with <b>📋 Copy message</b> on the Leads screen, to paste in Google Voice. {first} = their first name, {service} = what they asked about, {me} = your name (Eli / Owen).</p>' +
         fld('leadMsg1', 'Message 1 — first contact', 5) + fld('leadMsg2', 'Message 2', 3) + fld('leadMsg3', 'Message 3', 3) + fld('leadMsg4', 'Message 4 — last one', 4) +
         fld('leadGaps', 'Days until the next follow-up', 0, 'After messages 1, 2, 3 and 4, separated by commas — e.g. 1,2,3,7') +
       '<h2 style="margin-top:22px">Company lines on documents</h2>' + fld('companyLine', 'Contractor (on the agreement)') + fld('footerLine', 'Footer on every page') +
@@ -3774,27 +3774,14 @@
     return tpl.replace(/\{first\}/g, first).replace(/\{service\}/g, leadService(l)).replace(/\{me\}/g, me);
   }
   const nextMsg = (l) => Math.min(4, (Number(l.msgs) || 0) + 1);
-  // Opens the phone's share list (pick Google Voice); then it's written in the lead's history and the next follow-up is set.
-  // Where there is no share list (a computer), the message is copied and Google Voice opens.
-  async function sendLeadMessage(l, n) {
+  // Copies message n, to paste into Google Voice yourself. Nothing is marked: you mark the contact with "Contacted / note".
+  async function copyLeadMessage(l, n) {
     const text = leadMessage(l, n);
-    let shared = false;
-    if (navigator.share) {
-      try { await navigator.share({ text }); shared = true; }
-      catch (e) { if (e && e.name === 'AbortError') return; }
-    }
-    if (!shared) {
-      let copied = false;
-      try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { /* not allowed */ }
-      if (copied) { toast('Message copied — paste it in Google Voice to ' + (l.phone || l.name)); window.open('https://voice.google.com/u/0/messages', '_blank', 'noopener'); }
-      else openModal('Message for ' + l.name, '<p class="muted small" style="margin:0 0 8px">Copy this into Google Voice' + (l.phone ? ' to <b>' + esc(l.phone) + '</b>' : '') + ':</p><textarea rows="6" readonly style="width:100%">' + esc(text) + '</textarea>');
-    }
-    const gap = leadGaps()[n - 1];
-    try {
-      await saveLead(l, { stage: l.status === 'new' ? 'contacted' : l.status === 'contacted' && n > 1 ? 'waiting' : l.status, msgs: Math.max(Number(l.msgs) || 0, n),
-        followUp: ymdPlus(gap), contact: true, log: { kind: 'message', text: 'Sent message ' + n + ' — “' + text.split('\n')[0].slice(0, 80) + (text.indexOf('\n') > 0 || text.length > 80 ? '…' : '') + '”' } });
-      if (location.hash === '#/leads') renderLeads();
-    } catch (err) { toast('The message went, but it wasn’t written in the lead’s history: ' + err.message, { bad: true }); }
+    let copied = false;
+    try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { /* not allowed here */ }
+    if (copied) { toast('Message ' + n + ' copied — paste it in Google Voice' + (l.phone ? ' to ' + l.phone : '') + ', then tap “Contacted / note”'); return; }
+    const m = openModal('Message ' + n + ' for ' + l.name, '<p class="muted small" style="margin:0 0 8px">Press and hold to copy it, then paste it in Google Voice' + (l.phone ? ' to <b>' + esc(l.phone) + '</b>' : '') + ':</p><textarea rows="6" readonly style="width:100%">' + esc(text) + '</textarea>');
+    const ta = $('textarea', m); ta.focus(); ta.select();
   }
   function leadNotes(l) {
     return ['Lead from ' + l.from + ' (' + leadWhen(l.at) + ')' + (l.zip ? ' · Zip ' + l.zip : '')].concat((l.details || []).filter((x) => !/^Ad$/.test(x[0])).map((x) => x[0] + ': ' + x[1])).join('\n');
@@ -3843,9 +3830,9 @@
         (m ? '<div class="lead-known">Already in the CRM: <a href="#/c/' + esc(m.id) + '">' + esc(m.name) + ' →</a></div>' : '') +
         (all4 && leadDue(l) && !m ? '<div class="lead-known">All 4 messages sent and no answer yet. Mark it lost, or set another follow-up.</div>' : '') +
         '<div class="row lead-btns">' +
-          '<button type="button" class="btn navy" data-lmsg="' + esc(l.id) + '">💬 ' + (all4 ? 'Contact customer' : 'Send message ' + n) + '</button>' +
-          '<button type="button" class="btn" data-lpick="' + esc(l.id) + '" aria-label="Choose another message">Other message</button>' +
-          '<button type="button" class="btn" data-llog="' + esc(l.id) + '">📝 Note / follow-up</button>' +
+          '<button type="button" class="btn navy" data-llog="' + esc(l.id) + '">📝 Contacted / note</button>' +
+          '<button type="button" class="btn" data-lmsg="' + esc(l.id) + '">📋 Copy message ' + (all4 ? '' : n) + '</button>' +
+          '<button type="button" class="btn link" data-lpick="' + esc(l.id) + '" aria-label="Choose another message">Other message</button>' +
           (l.link ? '<a class="btn link" href="' + esc(l.link) + '" target="_blank" rel="noopener">Facebook inbox</a>' : '') +
           '<span class="spacer"></span>' +
           (m ? '<button type="button" class="btn primary" data-ldone="' + esc(l.id) + '">Done — already in the CRM</button>'
@@ -3880,7 +3867,7 @@
       try { await loadLeads(true); again(); } catch (err) { b.disabled = false; b.textContent = '↻ Check now'; toast(err.message, { bad: true }); }
     };
     $('#lnew').onclick = () => openNewLead(again);
-    $$('[data-lmsg]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.lmsg); if (!l) return; if ((Number(l.msgs) || 0) >= 4) pickLeadMessage(l); else sendLeadMessage(l, nextMsg(l)); }; });
+    $$('[data-lmsg]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.lmsg); if (!l) return; if ((Number(l.msgs) || 0) >= 4) pickLeadMessage(l); else copyLeadMessage(l, nextMsg(l)); }; });
     $$('[data-lpick]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.lpick); if (l) pickLeadMessage(l); }; });
     $$('[data-llog]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.llog); if (l) openLeadLog(l, again); }; });
     $$('[data-llost]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.llost); if (l) openLeadLost(l, again); }; });
@@ -3898,9 +3885,9 @@
 
   // Pick one of the 4 messages (preview of each).
   function pickLeadMessage(l) {
-    const m = openModal('Message to ' + l.name, '<div class="lead-pick">' + [1, 2, 3, 4].map((n) =>
+    const m = openModal('Copy a message for ' + l.name, '<div class="lead-pick">' + [1, 2, 3, 4].map((n) =>
       '<button type="button" class="lead-pick-b' + (n === nextMsg(l) ? ' next' : '') + '" data-pm="' + n + '"><b>Message ' + n + (n <= (Number(l.msgs) || 0) ? ' · sent' : n === nextMsg(l) ? ' · next' : '') + '</b><span>' + esc(leadMessage(l, n)).replace(/\n/g, '<br>') + '</span></button>').join('') + '</div>');
-    $$('[data-pm]', m).forEach((b) => { b.onclick = () => { closeModal(); sendLeadMessage(l, Number(b.dataset.pm)); }; });
+    $$('[data-pm]', m).forEach((b) => { b.onclick = () => { closeModal(); copyLeadMessage(l, Number(b.dataset.pm)); }; });
   }
 
   // Note / call log + stage + next follow-up + who handles it.
@@ -3916,29 +3903,43 @@
     d.onchange = () => $$('[data-fu]', m).forEach((x) => x.classList.toggle('on', x.dataset.fu === d.value));
     return () => d.value;
   }
+  // Any note or contact saved here counts as contacting the lead (no more "not contacted yet").
   function openLeadLog(l, done) {
-    const m = openModal('Note / follow-up · ' + l.name, '<form id="llform">' +
-      '<div class="f"><span>What happened</span><div class="chips">' + LOG_KINDS.map(([k, t]) => '<button type="button" class="chip" data-lk="' + k + '">' + t + '</button>').join('') + '</div></div>' +
-      '<label class="f" style="margin-top:10px">Note<textarea name="note" rows="3" placeholder="e.g. Wants a quote for the garage attic too. Call after 5 PM."></textarea></label>' +
+    const m = openModal('Contacted / note · ' + l.name, '<form id="llform">' +
+      '<div class="f"><span>What happened</span><div class="chips">' + LOG_KINDS.filter((x) => x[0] !== 'note').map(([k, t]) => '<button type="button" class="chip" data-lk="' + k + '">' + t + '</button>').join('') + '</div></div>' +
+      '<div class="f" style="margin-top:10px"><span>Did you send one of the 4 messages? <span class="hint">sets the next follow-up for you</span></span><div class="chips">' +
+        [1, 2, 3, 4].map((n) => '<button type="button" class="chip" data-lm="' + n + '">Message ' + n + (n <= (Number(l.msgs) || 0) ? ' ✓' : '') + '</button>').join('') + '</div></div>' +
+      '<label class="f" style="margin-top:10px">Note<textarea name="note" rows="3" placeholder="e.g. Texted, he’ll send photos tonight. Wants a quote for the garage attic too."></textarea></label>' +
       '<div class="grid g2" style="margin-top:10px"><label class="f">Stage<select name="stage">' + ['new', 'contacted', 'waiting'].map((k) => '<option value="' + k + '"' + (l.status === k ? ' selected' : '') + '>' + LEAD_STAGE[k] + '</option>').join('') + '</select></label>' +
         '<label class="f">Handled by<select name="owner"><option value="">— not assigned</option>' + (S.users || []).map((u) => '<option value="' + esc(u.id) + '"' + (l.owner === u.id ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select></label></div>' +
       '<div class="f" style="margin-top:10px"><span>Next follow-up</span>' + followChips(l.followUp) + '</div>' +
       '<p class="err" id="llerr"></p><div class="row"><button class="btn primary">Save</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
     const f = $('#llform', m);
-    let kind = '';
+    let kind = '', msg = 0;
+    const fu = bindFollowChips(m);
+    const contacted = () => { if (f.stage.value === 'new') f.stage.value = 'contacted'; };
     $$('[data-lk]', m).forEach((b) => { b.onclick = () => {
       kind = kind === b.dataset.lk ? '' : b.dataset.lk;
       $$('[data-lk]', m).forEach((x) => x.classList.toggle('on', x.dataset.lk === kind));
-      if (kind && kind !== 'note' && f.stage.value === 'new') f.stage.value = 'contacted';
+      if (kind) contacted();
     }; });
-    const fu = bindFollowChips(m);
+    $$('[data-lm]', m).forEach((b) => { b.onclick = () => {
+      msg = msg === Number(b.dataset.lm) ? 0 : Number(b.dataset.lm);
+      $$('[data-lm]', m).forEach((x) => x.classList.toggle('on', Number(x.dataset.lm) === msg));
+      if (!msg) return;
+      contacted();
+      if (msg > 1 && f.stage.value === 'contacted') f.stage.value = 'waiting';
+      const d = ymdPlus(leadGaps()[msg - 1]); $('#fu-date', m).value = d; $$('[data-fu]', m).forEach((x) => x.classList.toggle('on', x.dataset.fu === d));
+    }; });
+    f.note.addEventListener('input', () => { if (f.note.value.trim()) contacted(); });
     f.onsubmit = async (e) => {
       e.preventDefault();
       const note = f.note.value.trim();
       const label = (LOG_KINDS.find((x) => x[0] === kind) || [])[1] || '';
+      const parts = [label, msg ? 'Sent message ' + msg : '', note].filter(Boolean);
       const change = { stage: f.stage.value, owner: f.owner.value, followUp: fu() || '' };
-      if (kind || note) change.log = { kind: kind || 'note', text: (kind && kind !== 'note' ? label : '') + (kind && kind !== 'note' && note ? ' — ' : '') + note };
-      if (kind && kind !== 'note') change.contact = true;
+      if (parts.length) { change.log = { kind: kind || (msg ? 'message' : 'note'), text: parts.join(' — ') }; change.contact = true; }
+      if (msg) change.msgs = Math.max(Number(l.msgs) || 0, msg);
       const b = f.querySelector('button.primary'); b.disabled = true; b.textContent = 'Saving…';
       try { await saveLead(l, change); closeModal(); toast('Saved'); done(); }
       catch (err) { b.disabled = false; b.textContent = 'Save'; $('#llerr', m).textContent = err.message; }
