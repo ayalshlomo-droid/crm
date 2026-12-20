@@ -598,3 +598,11 @@ button.ip-cam { border: 0; border-left: 1px solid #e3e8ec; background: transpare
 .ph-tile.jp[aria-pressed="true"] .jp-check { background: var(--green); color: var(--green-ink); }
 .ph-tile.jp[aria-pressed="true"] img { opacity: .85; }
 @media (max-width: 760px) { .jp-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* Send window: agreement deadlines */
+.dlfs { margin: 0 0 12px; }
+.dl-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 4px 0; }
+.dl-row label { min-width: 112px; font-weight: 600; color: var(--navy); }
+.dl-row input { width: 72px; height: 40px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; font: inherit; text-align: center; }
+.dl-row .dl-when { flex-basis: 100%; margin-left: 120px; margin-top: -2px; }
+@media (max-width: 760px) { .dl-row .dl-when { margin-left: 0; } }

@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.0.5';
+  const APP_VERSION = '2.1.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1703,7 +1703,17 @@
   const fmtD = (s) => { const d = parseLocal(s); return d ? d.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: 'numeric' }) : 'To be scheduled'; };
   const balanceOf = (j) => (j.price !== '' && j.price != null ? (Number(j.price) || 0) - (Number(j.deposit) || 0) : '');
 
-  async function buildAgreement(c, j) {
+  // Service agreement deadlines: the price is good for `days` days, the dates are held for `hours` hours (0 = none).
+  function makeDeadlines(days, hours, remind) {
+    const now = Date.now(); days = Number(days) || 0; hours = Number(hours) || 0;
+    return { sentAt: new Date(now).toISOString(), priceUntil: days > 0 ? new Date(now + days * 864e5).toISOString() : '', holdUntil: hours > 0 ? new Date(now + hours * 36e5).toISOString() : '', remind: remind !== false };
+  }
+  const DL_DAYS = 14, DL_HOURS = 24;
+  const CT = { timeZone: 'America/Chicago' };
+  const dlDay = (t) => new Date(t).toLocaleDateString('en-US', Object.assign({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }, CT));
+  const dlWhen = (t) => new Date(t).toLocaleString('en-US', Object.assign({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, CT));
+
+  async function buildAgreement(c, j, dl) {
     const st = S.settings || {};
     const w = await pdfWriter(st.footerLine);
     w.header('SERVICE AGREEMENT');
@@ -1724,6 +1734,12 @@
       w.page.drawText(pdfText(v), { x: x + 8, y: w.y - 32, size: 13, font: w.F.bold, color: w.ink });
     });
     w.y -= 52;
+    if (dl && (dl.priceUntil || dl.holdUntil)) {
+      const t = [];
+      if (dl.priceUntil) t.push('This price is valid if this agreement is signed by ' + dlDay(dl.priceUntil) + '.');
+      if (dl.holdUntil) t.push('The expected dates above are reserved until ' + dlWhen(dl.holdUntil) + ' (Central). After that, they may be given to another customer and new dates scheduled' + (dl.priceUntil ? '; the price stays valid until the date above' : '') + '.');
+      w.text(t.join(' '), { font: w.F.bold, size: 9.5, lh: 12.5, after: 6 });
+    }
     w.finePrint(st.agreementFinePrint);
     const fields = w.signatures(S.user);
     return w.finish(fields);
@@ -1844,12 +1860,17 @@
     const old = kind === 'report' ? j.reportId : j.agreementId;
     // The old link is turned off at the same time as the new one is made (turning off a signed one changes nothing).
     const offP = old && (!S.signRecs[old] || S.signRecs[old].status === 'sent') ? sapi('turnOff', { id: old }).then((o) => { if (o.agreement) S.signRecs[old] = o.agreement; }).catch(() => {}) : Promise.resolve();
-    const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, scheduled: kind === 'report' ? '' : scheduleText(j), reviewUrl: (opts && opts.reviewUrl) || '', pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
+    const dl = kind === 'agreement' && opts && opts.dl ? opts.dl : null; // deadlines (sent agreements only)
+    const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title, scheduled: kind === 'report' ? '' : scheduleText(j), reviewUrl: (opts && opts.reviewUrl) || '', pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields,
+      expiresAt: dl && dl.priceUntil ? Date.parse(dl.priceUntil) : 0, holdUntil: dl && dl.holdUntil ? Date.parse(dl.holdUntil) : 0 }, 90000);
     const ag = r.agreement;
     S.signRecs[ag.id] = ag;
     const upd = { id: j.id, customerId: c.id };
     upd[kind === 'report' ? 'reportId' : 'agreementId'] = ag.id;
     upd[kind === 'report' ? 'reportPay' : 'agreementPay'] = opts && opts.payAfter === false ? 'off' : ''; // Pay Now after signing
+    if (kind === 'agreement') { // the hourly timer reads these: reminders + expiry
+      Object.assign(upd, { agreementSent: dl ? dl.sentAt : '', agreementExpires: dl ? dl.priceUntil : '', agreementHold: dl ? dl.holdUntil : '', agreementRemind: dl && dl.remind ? '' : 'off', agreementReminders: '', agreementState: '' });
+    }
     const out = await api('saveJob', { job: upd, quiet: true });
     Object.assign(j, out.job); saveCache();
     await offP;
@@ -1862,8 +1883,11 @@
     if (!r) return { state: S.signAt ? 'missing' : 'loading', text: S.signAt ? 'Not found in the signing app (deleted there?)' : 'Checking…' };
     const d = (t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     if (r.status === 'signed') return { state: 'signed', text: '✓ Signed by ' + (r.signedName || r.customer) + ' · ' + d(r.signedAt), rec: r };
-    if (r.status === 'off') return { state: 'off', text: 'Canceled · link turned off ' + (r.offAt ? d(r.offAt) : ''), rec: r };
-    return { state: 'sent', text: 'Sent ' + d(r.createdAt) + (r.emailedAt ? ' · emailed' : '') + ' · ' + (r.opens ? 'opened ' + r.opens + '× (last ' + ago(new Date(r.lastOpenedAt || r.openedAt).toISOString()) + ')' : 'not opened yet'), rec: r };
+    if (r.status === 'off') return { state: 'off', text: (r.offReason === 'expired' ? 'Expired unsigned' : 'Canceled') + ' · link turned off ' + (r.offAt ? d(r.offAt) : ''), rec: r };
+    if (r.expiresAt && Date.now() > r.expiresAt) return { state: 'off', text: 'Expired unsigned · the price was good until ' + d(r.expiresAt), rec: r };
+    const dl = (r.holdUntil ? (Date.now() < r.holdUntil ? ' · dates held until ' + d(r.holdUntil) : ' · date hold ended') : '') +
+      (r.expiresAt ? ' · price good until ' + new Date(r.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '');
+    return { state: 'sent', text: 'Sent ' + d(r.createdAt) + (r.emailedAt ? ' · emailed' : '') + ' · ' + (r.opens ? 'opened ' + r.opens + '× (last ' + ago(new Date(r.lastOpenedAt || r.openedAt).toISOString()) + ')' : 'not opened yet') + dl, rec: r };
   }
 
   function docsSectionHtml() {
@@ -1995,10 +2019,10 @@
     else if (what !== 'preview' && oldSent && !confirm('Make a new agreement? The old signing link will stop working.')) return;
     const label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
     try {
-      const built = await buildAgreement(c, j);
+      const built = await buildAgreement(c, j, what === 'preview' ? makeDeadlines(DL_DAYS, DL_HOURS) : choice && choice.dl);
       if (what === 'preview') { openPdf(built.bytes, 'Service Agreement - ' + c.name + '.pdf'); return; }
       btn.textContent = 'Sending…';
-      const ag = await createSignDoc(c, j, 'agreement', built, { payAfter: !choice || choice.after });
+      const ag = await createSignDoc(c, j, 'agreement', built, { payAfter: !choice || choice.after, dl: choice && choice.dl });
       noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + (choice && choice.pay ? ', with the deposit payment link' : '') + ')' : '') + (choice && !choice.after ? ' · no Pay Now after signing' : ''));
       if (c.email) { await emailAgreement(c, j, ag.id, choice && choice.pay); toast('Agreement emailed to ' + c.email + (choice && choice.pay ? ' with the deposit link' : '')); if ($('#pay-body')) drawPays(c, j); }
       else toast('Agreement ready — no email saved, so copy the link or tap “Sign on this phone”.');
@@ -2340,7 +2364,8 @@
         Object.assign(j, js.job);
         // The agreement and the photos are prepared at the same time (each used to wait for the one before it).
         btn.textContent = 'Preparing…';
-        const agP = f.sign.checked ? buildAgreement(c, j).then((built) => createSignDoc(c, j, 'agreement', built, { payAfter: f.payafter.checked })) : Promise.resolve(null);
+        const pdl = f.sign.checked ? makeDeadlines(DL_DAYS, DL_HOURS, true) : null; // the attached agreement gets the usual deadlines + reminders
+        const agP = f.sign.checked ? buildAgreement(c, j, pdl).then((built) => createSignDoc(c, j, 'agreement', built, { payAfter: f.payafter.checked, dl: pdl })) : Promise.resolve(null);
         const phP = withPhotos() ? (async () => {
           const ps = S.photos[j.photoJobId];
           // The customer's photo page shows only photos marked "Customer sees", so the inspection photos get marked.
@@ -2464,13 +2489,28 @@
       const m = openModal('Send the service agreement',
         '<form id="saform"><p style="margin:0 0 12px">Email it to <b>' + esc(c.email) + '</b> to sign on their phone.</p>' +
         (warn ? '<p class="warn-text small" style="margin:0 0 10px">' + esc(warn) + '</p>' : '') +
+        '<fieldset class="payfs dlfs"><legend>Deadlines</legend>' +
+          '<div class="dl-row"><label for="dl-days">Price good for</label><input id="dl-days" name="dldays" type="number" min="0" max="60" step="1" inputmode="numeric" value="' + DL_DAYS + '"><span>days</span><span class="muted small dl-when" id="dl-days-t"></span></div>' +
+          '<div class="dl-row"><label for="dl-hours">Dates held for</label><input id="dl-hours" name="dlhours" type="number" min="0" max="336" step="1" inputmode="numeric" value="' + DL_HOURS + '"><span>hours</span><span class="muted small dl-when" id="dl-hours-t"></span></div>' +
+          '<label class="check" style="margin-top:6px"><input type="checkbox" name="remind" checked><span>Email reminders until they sign<br><span class="muted small">5 in all: before the date hold ends, day 3, day 7, 2 days before the price expires, and the last day</span></span></label>' +
+          '<p class="muted small" style="margin:6px 0 0">After the price date, the agreement and its deposit link are canceled automatically. The customer sees these dates in the email, on the signing page and in the agreement.</p>' +
+        '</fieldset>' +
         (dep > 0 ? '<label class="check"><input type="checkbox" name="pay"><span>Include a link to pay the deposit (' + esc(money(dep)) + ') in the email<br><span class="muted small">Card, Zelle or check</span></span></label>' +
           '<label class="check"><input type="checkbox" name="payafter" checked><span>Show <b>Pay Now</b> after they sign (' + esc(money(dep)) + ' deposit)<br><span class="muted small">On the thank-you page right after they submit</span></span></label>'
           : '<p class="muted small" style="margin:0">No deposit on this job, so no payment link.</p>') +
         '<div class="row" style="margin-top:14px"><button class="btn primary" id="sasend">Send</button><button type="button" class="btn" id="sacancel">Cancel</button></div></form>');
       const f = $('#saform', m);
       $('#sacancel', m).onclick = () => { closeModal(); resolve(null); };
-      f.onsubmit = (e) => { e.preventDefault(); const pay = !!(f.pay && f.pay.checked); const after = !f.payafter || f.payafter.checked; closeModal(); resolve({ pay, after }); };
+      const dlShow = () => {
+        const dd = Math.max(0, Math.min(60, Math.round(Number(f.dldays.value) || 0))), hh = Math.max(0, Math.min(336, Math.round(Number(f.dlhours.value) || 0)));
+        const x = makeDeadlines(dd, hh);
+        $('#dl-days-t', m).textContent = x.priceUntil ? 'until ' + new Date(x.priceUntil).toLocaleDateString('en-US', Object.assign({ weekday: 'short', month: 'short', day: 'numeric' }, CT)) : 'no deadline';
+        $('#dl-hours-t', m).textContent = x.holdUntil ? 'until ' + dlWhen(x.holdUntil) : 'not held';
+        f.remind.disabled = !dd && !hh; if (f.remind.disabled) f.remind.checked = false;
+        return { dd, hh };
+      };
+      f.dldays.oninput = dlShow; f.dlhours.oninput = dlShow; dlShow();
+      f.onsubmit = (e) => { e.preventDefault(); const pay = !!(f.pay && f.pay.checked); const after = !f.payafter || f.payafter.checked; const v = dlShow(); const dl = makeDeadlines(v.dd, v.hh, f.remind.checked); closeModal(); resolve({ pay, after, dl }); };
     });
   }
   // Emails the signing link; with pay, the email also gets the deposit's "Pay now" box.
@@ -3396,9 +3436,9 @@
         const done = busy(btn, 'Making the agreement…');
         try {
           await saveIt(true);
-          const built = await buildAgreement(c, j);
+          const built = await buildAgreement(c, j, choice && choice.dl);
           btn.textContent = 'Sending…';
-          const ag = await createSignDoc(c, j, 'agreement', built, { payAfter: !choice || choice.after });
+          const ag = await createSignDoc(c, j, 'agreement', built, { payAfter: !choice || choice.after, dl: choice && choice.dl });
           j.agreementId = ag.id;
           let emailed = false;
           if (c.email) { await emailAgreement(c, j, ag.id, choice && choice.pay); emailed = true; }
