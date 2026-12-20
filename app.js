@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.0.4';
+  const APP_VERSION = '2.0.5';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1862,7 +1862,7 @@
     if (!r) return { state: S.signAt ? 'missing' : 'loading', text: S.signAt ? 'Not found in the signing app (deleted there?)' : 'Checking…' };
     const d = (t) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     if (r.status === 'signed') return { state: 'signed', text: '✓ Signed by ' + (r.signedName || r.customer) + ' · ' + d(r.signedAt), rec: r };
-    if (r.status === 'off') return { state: 'off', text: 'Link turned off', rec: r };
+    if (r.status === 'off') return { state: 'off', text: 'Canceled · link turned off ' + (r.offAt ? d(r.offAt) : ''), rec: r };
     return { state: 'sent', text: 'Sent ' + d(r.createdAt) + (r.emailedAt ? ' · emailed' : '') + ' · ' + (r.opens ? 'opened ' + r.opens + '× (last ' + ago(new Date(r.lastOpenedAt || r.openedAt).toISOString()) + ')' : 'not opened yet'), rec: r };
   }
 
@@ -1887,7 +1887,8 @@
     const signBtns = (st, kind) => {
       if (st.state === 'signed') return '<a class="btn" href="' + esc(st.rec.signedUrl) + '" target="_blank" rel="noopener">View signed PDF</a>';
       if (st.state === 'sent') return '<button type="button" class="btn" data-doc="open" data-kind="' + kind + '">Sign on this phone</button><button type="button" class="btn" data-doc="copy" data-kind="' + kind + '">Copy link</button>' +
-        (c.email ? '<button type="button" class="btn" data-doc="email" data-kind="' + kind + '">Email link</button>' : '') + '<button type="button" class="btn link" data-doc="new" data-kind="' + kind + '">Make a new one</button>';
+        (c.email ? '<button type="button" class="btn" data-doc="email" data-kind="' + kind + '">Email link</button>' : '') + '<button type="button" class="btn link" data-doc="new" data-kind="' + kind + '">Make a new one</button>' +
+        '<button type="button" class="btn link danger-link" data-doc="cancel" data-kind="' + kind + '">Cancel</button>';
       if (st.state === 'loading') return '';
       return '<button type="button" class="btn" data-doc="preview" data-kind="' + kind + '">Preview PDF</button><button type="button" class="btn primary" data-doc="new" data-kind="' + kind + '">' + (kind === 'report' ? 'Prepare & send' : 'Send to sign') + '</button>';
     };
@@ -1927,6 +1928,26 @@
   async function docAction(c, j, what, kind, btn) {
     const id = kind === 'report' ? j.reportId : kind === 'co' ? btn.dataset.co : j.agreementId;
     if (kind === 'co' && what === 'new') return openChangeOrder(c, j);
+    // Pull back a sent service agreement / completion report: its signing link stops working and the
+    // waiting deposit / balance payment link (if any) is canceled with it.
+    if ((kind === 'agreement' || kind === 'report') && what === 'cancel') {
+      const name = kind === 'report' ? 'completion report' : 'service agreement';
+      if (!S.pays[c.id]) { try { S.pays[c.id] = (await api('checkPayments', { customerId: c.id })).payments || []; } catch (e) { /* cancel the link anyway */ } }
+      const open = jobPays(c, j).filter((p) => p.status === 'open' && p.kind === (kind === 'report' ? 'balance' : 'deposit'));
+      if (!confirm('Cancel the ' + name + '?\n\nIts signing link will stop working' + (open.length ? ', and the waiting payment link (' + money(open[0].amount) + ') will be canceled too' : '') + '. You can send a new one any time.')) return;
+      btn.disabled = true;
+      try {
+        const x = await sapi('turnOff', { id });
+        if (x.agreement) S.signRecs[id] = x.agreement;
+        if (x.agreement && x.agreement.status === 'signed') { toast('Already signed — nothing to cancel', { bad: true }); drawDocs(c, j); return; }
+        let payOff = 0;
+        for (const p of open) { try { const r = await api('voidPayment', { id: p.id }); Object.assign(p, r.payment); payOff++; } catch (e) { toast('The payment link couldn’t be canceled: ' + e.message, { bad: true }); } }
+        noteLater(c.id, j.id, 'doc', (kind === 'report' ? 'Completion report' : 'Service agreement') + ' canceled — signing link turned off' + (payOff ? ', payment link canceled' : ''));
+        toast((kind === 'report' ? 'Completion report' : 'Service agreement') + ' canceled' + (payOff ? ' · payment link canceled' : ''));
+        renderCustomer(c.id, j.id);
+      } catch (e) { btn.disabled = false; toast(e.message, { bad: true }); }
+      return;
+    }
     if (kind === 'co' && what === 'cocancel') {
       const o = coList(j).find((x) => x.id === id); if (!o) return;
       if (!confirm('Cancel change order #' + o.no + '? Its signing link will stop working.')) return;
