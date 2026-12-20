@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.2.1';
+  const APP_VERSION = '2.2.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1338,7 +1338,8 @@
       (p.note ? '<div class="small" style="margin-top:4px">' + esc(p.note) + '</div>' : '') +
       '<div class="row" style="margin-top:10px"><label class="check"><input type="checkbox" id="v-shown"' + (p.shown ? ' checked' : '') + '> Customer sees this' + (st && !st.token ? ' <span class="muted small">(make a customer link first)</span>' : '') + '</label>' +
       '<span class="spacer"></span><label class="f" style="flex-direction:row;align-items:center;gap:8px">Stage<select id="v-stage" style="width:auto">' + [['before', 'Before'], ['during', 'During'], ['after', 'After'], ['', 'Other']].map(([k, l]) => '<option value="' + k + '"' + ((p.stage || '') === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>' +
-      '<a class="btn" href="' + esc(p.url) + '" target="_blank" rel="noopener">Open in Drive</a></div></div></div>';
+      '<a class="btn" href="' + esc(p.url) + '" target="_blank" rel="noopener">Open in Drive</a>' +
+      '<button type="button" class="btn link danger-link" id="v-del">🗑 Delete</button></div></div></div>';
     const m = openModal((p.isVideo ? 'Video' : 'Photo') + ' · ' + PSTAGE_NAME[p.stage || ''], html);
     m.querySelector('.modal').classList.add('wide');
     if ($('#v-prev', m)) $('#v-prev', m).onclick = () => openViewer(c, job, list, i - 1);
@@ -1361,6 +1362,22 @@
     };
     $('#v-shown', m).onchange = (e) => save({ shown: e.target.checked });
     $('#v-stage', m).onchange = (e) => save({ stage: e.target.value });
+    // Delete: the photo / video goes to Google Drive's Trash (30 days to restore), and off the customer's page.
+    $('#v-del', m).onclick = async (e) => {
+      const what = p.isVideo ? 'video' : 'photo';
+      if (!confirm('Delete this ' + what + '?\n\nIt is removed from ' + c.name + '’s photos' + (p.shown ? ' and from the customer’s page' : '') +
+        ', and goes to Google Drive’s Trash. You can restore it from the Trash for 30 days.')) return;
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Deleting…';
+      try {
+        await papi('deletePhoto', { id: p.id }, 45000);
+        thumbsCache.delete(p.id);
+        if (st) st.list = st.list.filter((x) => x.id !== p.id);
+        list.splice(i, 1);
+        toast((p.isVideo ? 'Video' : 'Photo') + ' deleted · in Google Drive’s Trash for 30 days');
+        drawPhotos(c, job);
+        if (list.length) openViewer(c, job, list, Math.min(i, list.length - 1)); else closeModal();
+      } catch (err) { b.disabled = false; b.textContent = '🗑 Delete'; toast(err.code === 'network' ? 'No signal — nothing was deleted. Try again.' : 'Could not delete: ' + err.message, { bad: true }); }
+    };
   }
 
   /* uploads: same sizes and Drive folders as the photo app (1600 px photo + screen copy + small preview) */
