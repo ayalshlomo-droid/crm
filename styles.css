@@ -606,3 +606,9 @@ button.ip-cam { border: 0; border-left: 1px solid #e3e8ec; background: transpare
 .dl-row input { width: 72px; height: 40px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; font: inherit; text-align: center; }
 .dl-row .dl-when { flex-basis: 100%; margin-left: 120px; margin-top: -2px; }
 @media (max-width: 760px) { .dl-row .dl-when { margin-left: 0; } }
+
+/* 2.2.0 — "Write it for me" and "Anything else you noticed" */
+.ip-extra { display: block; margin: 20px 0 8px; }
+.ip-extra textarea { width: 100%; font-size: 16px; }
+.pv-yours { flex-wrap: wrap; gap: 8px; }
+.pv-yours #pwrite { white-space: nowrap; }

@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.1.1';
+  const APP_VERSION = '2.2.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2247,7 +2247,8 @@
         '<div class="pv-auto"><span class="pv-tag">Added automatically</span><img src="brand/logo.png" alt="" width="130">' +
           '<textarea name="title" class="pv-title" rows="1" aria-label="Proposal title">' + esc(draft.title || 'Attic Insulation Removal & Restoration Proposal') + '</textarea>' +
           '<div>Prepared for: <b>' + esc(c.name) + '</b>' + (c.address ? '<br>Project Address: ' + esc(c.address) : '') + '<br>Prepared by: Attic Safe<br>Date: ' + esc(new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })) + '</div></div>' +
-        '<div class="row" style="margin:14px 0 4px"><b class="small" style="color:var(--green-text)">YOUR PART — write it your way</b><span class="spacer"></span><select id="pstart" aria-label="Start from an earlier proposal"><option value="">Start from an earlier proposal…</option></select></div>' +
+        '<div class="row pv-yours" style="margin:14px 0 4px"><b class="small" style="color:var(--green-text)">YOUR PART — write it your way</b><span class="spacer"></span>' +
+          '<button type="button" class="btn small" id="pwrite" title="Writes the letter from what you saved at the inspection">✎ Write it for me</button><select id="pstart" aria-label="Start from an earlier proposal"><option value="">Start from an earlier proposal…</option></select></div>' +
         '<textarea name="body" class="pv-body" rows="18" placeholder="Hi ' + esc(first) + ',\n\nThank you for giving us the opportunity to inspect your attic…">' + esc(draft.body || ('Hi ' + first + ',\n\n')) + '</textarea>' +
         '<div class="muted small" style="margin-top:4px">Tip: a short line on its own (like “Inspection Findings”) becomes a heading. Leave an empty line between paragraphs.</div>' +
         '<div class="pv-auto" id="pfoot"></div>' +
@@ -2323,6 +2324,18 @@
       if (picksChanged || Array.isArray(draft.photoIds)) d.photoIds = inspPics.map((p) => p.id);
       try { localStorage.setItem(draftKey, JSON.stringify(d)); $('#pdraft').textContent = 'Draft saved on this device'; } catch (e) { /* full */ }
     };
+    // "Write it for me": the letter from the inspection (findings, why it matters, recommendations). You edit it after.
+    const insp = j.inspection && typeof j.inspection === 'object' ? j.inspection : null;
+    const bare = () => { const t = f.body.value.trim(); return !t || t === ('Hi ' + first + ',').trim(); };
+    const putLetter = (ask) => {
+      const txt = insp ? inspLetter(c, insp) : '';
+      if (!txt) { toast('Nothing to write from yet: tick what you found in Inspection mode first.', { bad: true }); return false; }
+      if (ask && !bare() && !confirm('Replace what you wrote with the letter from the inspection?')) return false;
+      f.body.value = txt; f.dataset.dirty = '1'; saveDraft();
+      return true;
+    };
+    $('#pwrite').onclick = () => { if (putLetter(true)) toast('Written from the inspection. Read it over and change anything you like.'); };
+    if (S.autoLetter === j.id) { S.autoLetter = null; if (bare() && insp && inspLetter(c, insp)) putLetter(false); }
     let dt; f.addEventListener('input', (e) => { f.dataset.dirty = '1'; if (e.target === f.price || e.target === f.deposit) foot(); clearTimeout(dt); dt = setTimeout(saveDraft, 600); });
     f.addEventListener('change', (e) => { if (['sign', 'fin', 'photos', 'paynow'].indexOf(e.target.name) >= 0) { foot(); if (e.target.name === 'photos') loadThumbs(inspPics.slice(0, 6).map((p) => p.id).filter((id) => !thumbsCache.has(id))); } saveDraft(); });
     api('proposals', {}).then((r) => {
@@ -2942,46 +2955,95 @@
     { id: 'excl', icon: 'paw', name: 'Wildlife exclusion', line: 'We make sure the animal is out, then seal the opening so it can’t come back.',
       opts: [{ k: 'animal', label: 'Animal (pick all that apply)', multi: true, c: ['Raccoon', 'Squirrel', 'Opossum', 'Ringtail', 'Rats/Mice', 'Other'] }, { k: 'method', label: 'Method', c: ['Door + cameras', 'Seal only'] }],
       scope: 'Wildlife exclusion{animal}: install one-way exclusion door(s) and monitor with cameras; once the animal is no longer inside, seal the entry point(s). Attic work begins after the animal is out.',
-      scope2: 'Wildlife exclusion{animal}: seal the entry point(s) once the animal is confirmed out.' },
+      scope2: 'Wildlife exclusion{animal}: seal the entry point(s) once the animal is confirmed out.',
+      rec: 'Wildlife exclusion{animal}: we install one-way doors so the animals can leave but can’t get back in, watch with cameras until they are gone, then seal the entry points for good.',
+      rec2: 'Wildlife exclusion{animal}: once the animals are confirmed out, we seal the entry points so they can’t come back.' },
     { id: 'remove', icon: 'remove', name: 'Insulation removal', line: 'Old, dirty or contaminated insulation comes out completely so the attic can be cleaned and re-insulated.',
       opts: [{ k: 'type', label: 'Type (pick all that are there)', multi: true, c: ['Blown fiberglass', 'Batt', 'Rockwool', 'Cellulose', 'Other'] }],
-      scope: 'Remove and dispose of the existing {type}insulation from the attic{size}.' },
-    { id: 'clean', icon: 'clean', name: 'Attic cleaning', line: 'A clean attic, free of debris and pest waste.', scope: 'Clean the attic of debris, droppings and nesting material.' },
-    { id: 'sanit', icon: 'shield', name: 'Sanitizing', line: 'Kills bacteria and odors left behind by pests.', scope: 'Sanitize and deodorize the attic.' },
-    { id: 'rodent', icon: 'lock', name: 'Rodent proof', line: 'Closes the openings rodents use to get in.', scope: 'Seal obvious and accessible rodent entry points observed from within the attic.' },
-    { id: 'air', icon: 'wind', name: 'Air seal', line: 'Stops conditioned air leaking into the attic: more comfort, lower bills.', scope: 'Air seal attic penetrations and gaps (top plates, wiring and plumbing openings).' },
-    { id: 'baffle', icon: 'wind', name: 'Baffle install', line: 'Keeps insulation away from the vents so the attic can breathe.', scope: 'Install rafter baffles at the eaves to keep soffit vents open.' },
+      scope: 'Remove and dispose of the existing {type}insulation from the attic{size}.',
+      rec: 'Insulation removal: we remove all of the old {type}insulation and haul it away, so we start with a clean attic.' },
+    { id: 'clean', icon: 'clean', name: 'Attic cleaning', line: 'A clean attic, free of debris and pest waste.', scope: 'Clean the attic of debris, droppings and nesting material.',
+      rec: 'Attic cleaning: we clean out the droppings, nesting material and debris.' },
+    { id: 'sanit', icon: 'shield', name: 'Sanitizing', line: 'Kills bacteria and odors left behind by pests.', scope: 'Sanitize and deodorize the attic.',
+      rec: 'Sanitizing: we sanitize and deodorize the attic to kill bacteria and remove odors.' },
+    { id: 'rodent', icon: 'lock', name: 'Rodent proof', line: 'Closes the openings rodents use to get in.', scope: 'Seal obvious and accessible rodent entry points observed from within the attic.',
+      rec: 'Rodent proofing: we seal the openings rodents use to get in, so the problem doesn’t come back.' },
+    { id: 'air', icon: 'wind', name: 'Air seal', line: 'Stops conditioned air leaking into the attic: more comfort, lower bills.', scope: 'Air seal attic penetrations and gaps (top plates, wiring and plumbing openings).',
+      rec: 'Air sealing: we seal the gaps around the top plates, pipes and wires, so your cooled and heated air stays in your home.' },
+    { id: 'baffle', icon: 'wind', name: 'Baffle install', line: 'Keeps insulation away from the vents so the attic can breathe.', scope: 'Install rafter baffles at the eaves to keep soffit vents open.',
+      rec: 'Baffles: we install baffles at the eaves to keep the soffit vents open so the attic can breathe.' },
     { id: 'top', icon: 'layers', name: 'Insulation top-off', line: 'Your insulation is in good shape, just too thin: we add more on top to reach today’s recommended level.',
       opts: [{ k: 'type', label: 'Type', c: ['Blown fiberglass', 'Blown cellulose', 'Other'] }, { k: 'r', label: 'R-value', c: INSP_R }],
-      scope: 'Top off the existing insulation with blown-in {type} to {r}{size} (no removal).' },
-    { id: 'fg', icon: 'layers', name: 'Install blown fiberglass', line: 'Brings the attic up to modern insulation levels.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in fiberglass insulation to {r}{size}.' },
-    { id: 'cel', icon: 'layers', name: 'Install blown cellulose', line: 'Dense insulation that also helps block air movement.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in cellulose insulation to {r}{size}.' },
-    { id: 'batt', icon: 'layers', name: 'Install batt fiberglass', line: 'Insulation rolls fitted between the framing.', opts: [{ k: 'r', label: 'R-value', c: ['R-15', 'R-22'].concat(INSP_R) }], scope: 'Install fiberglass batt insulation to {r}{size}.' },
-    { id: 'duct', icon: 'pipe', name: 'Duct replacing or fixing', line: 'Leaky or damaged ducts waste the air you pay to cool and heat.', opts: [{ k: 'act', label: 'Work', c: ['Replace', 'Repair'] }], scope: '{act} and seal damaged ductwork.' },
-    { id: 'dclean', icon: 'pipe', name: 'Duct cleaning', line: 'Removes dust and debris from the air you breathe.', scope: 'Clean the HVAC duct system.' },
-    { id: 'solar', icon: 'sun', name: 'Solar fan install', line: 'Pulls hot air out of the attic using free solar power.', opts: [{ k: 'qty', label: 'How many', c: ['1', '2', '3', '4'] }], scope: 'Install {qty} solar-powered attic fan(s).' },
+      scope: 'Top off the existing insulation with blown-in {type} to {r}{size} (no removal).',
+      rec: 'Insulation top-off: we add blown-in {type} on top of your existing insulation to bring it up to {r}.' },
+    { id: 'fg', icon: 'layers', name: 'Install blown fiberglass', line: 'Brings the attic up to modern insulation levels.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in fiberglass insulation to {r}{size}.',
+      rec: 'New insulation: we install new blown-in fiberglass insulation to {r}, so your attic keeps the heat out.' },
+    { id: 'cel', icon: 'layers', name: 'Install blown cellulose', line: 'Dense insulation that also helps block air movement.', opts: [{ k: 'r', label: 'R-value', c: INSP_R }], scope: 'Install blown-in cellulose insulation to {r}{size}.',
+      rec: 'New insulation: we install new blown-in cellulose insulation to {r}, which also helps block air movement.' },
+    { id: 'batt', icon: 'layers', name: 'Install batt fiberglass', line: 'Insulation rolls fitted between the framing.', opts: [{ k: 'r', label: 'R-value', c: ['R-15', 'R-22'].concat(INSP_R) }], scope: 'Install fiberglass batt insulation to {r}{size}.',
+      rec: 'New insulation: we install fiberglass batt insulation to {r}.' },
+    { id: 'duct', icon: 'pipe', name: 'Duct replacing or fixing', line: 'Leaky or damaged ducts waste the air you pay to cool and heat.', opts: [{ k: 'act', label: 'Work', c: ['Replace', 'Repair'] }], scope: '{act} and seal damaged ductwork.',
+      rec: 'Ducts: we {act} and seal the damaged ductwork, so the air you pay for reaches your rooms.' },
+    { id: 'dclean', icon: 'pipe', name: 'Duct cleaning', line: 'Removes dust and debris from the air you breathe.', scope: 'Clean the HVAC duct system.',
+      rec: 'Duct cleaning: we clean the duct system, so cleaner air comes out of your vents.' },
+    { id: 'solar', icon: 'sun', name: 'Solar fan install', line: 'Pulls hot air out of the attic using free solar power.', opts: [{ k: 'qty', label: 'How many', c: ['1', '2', '3', '4'] }], scope: 'Install {qty} solar-powered attic fan(s).',
+      rec: 'Solar attic fans: we install {qty} solar-powered fan(s) that pull hot air out of the attic using free power from the sun.' },
   ];
+  // letter / energy / health: the proposal letter ("Write it for me"). {animal} fills in from Wildlife exclusion.
   const INSP_FINDINGS = [
-    { id: 'low', label: 'Insulation too low / below recommended level', s: ['top'] },
-    { id: 'cont', label: 'Insulation contaminated (droppings, urine-soaked, clumped)', s: ['remove', 'clean', 'sanit', 'rodent', 'fg'] },
-    { id: 'wild', label: 'Wildlife in the attic (raccoon, squirrel, opossum)', s: ['excl', 'remove', 'clean', 'sanit'] },
-    { id: 'ducts', label: 'Torn, crushed or disconnected ducts', s: ['duct'] },
-    { id: 'rodents', label: 'Rodent activity (droppings, nests, tunnels in insulation)', s: ['clean', 'sanit', 'rodent'] },
-    { id: 'entry', label: 'Rodent entry points (eaves, gable vents, pipe and roof openings)', s: ['rodent'] },
-    { id: 'odor', label: 'Strong urine / ammonia smell', s: ['sanit'] },
-    { id: 'comp', label: 'Compressed, settled or walked-on insulation', s: ['top'] },
-    { id: 'bare', label: 'Bare spots / uneven or missing insulation', s: ['top'] },
-    { id: 'vents', label: 'Insulation blocking the soffit vents', s: ['baffle'] },
-    { id: 'hot', label: 'Attic overheating / poor ventilation', s: ['solar', 'baffle'] },
-    { id: 'leaks', label: 'Air leaks (top plates, pipes, wires, can lights, dirty streaks)', s: ['air'] },
-    { id: 'hatch', label: 'Attic hatch or pull-down stairs not sealed or insulated', s: ['air'] },
-    { id: 'dirty', label: 'Dirty / dusty ducts or return', s: ['dclean'] },
-    { id: 'dead', label: 'Dead animal / heavy debris', s: ['clean', 'sanit'] },
+    { id: 'low', label: 'Insulation too low / below recommended level', s: ['top'],
+      letter: 'Your attic insulation is well below the level recommended for homes today.',
+      energy: 'With too little insulation, attic heat pours into the rooms below in the summer and your heat escapes in the winter, so your AC and heater run longer and your energy bills go up.' },
+    { id: 'cont', label: 'Insulation contaminated (droppings, urine-soaked, clumped)', s: ['remove', 'clean', 'sanit', 'rodent', 'fg'],
+      letter: 'Much of the insulation is contaminated with droppings and urine, and in places it is soaked and clumped. Insulation in this condition can’t be cleaned; it has to be removed.',
+      energy: 'Soiled, clumped insulation has lost much of its ability to insulate.',
+      health: 'Droppings and urine can carry bacteria and viruses, and the dust and odor from contaminated insulation can be drawn into your living space through gaps in the ceiling and through the air ducts.' },
+    { id: 'wild', label: 'Wildlife in the attic (raccoon, squirrel, opossum)', s: ['excl', 'remove', 'clean', 'sanit'],
+      letter: 'There are signs of wildlife living in your attic{animal}. Animals tear up the insulation and ducts and leave droppings and urine behind.',
+      health: 'Wild animals can carry parasites and disease, and their waste is a health risk, so the first step is getting them out safely and making sure they can’t come back.' },
+    { id: 'ducts', label: 'Torn, crushed or disconnected ducts', s: ['duct'],
+      letter: 'Some of the air ducts are torn, crushed or disconnected.',
+      energy: 'Damaged ducts blow the air you pay to cool and heat into the attic instead of your rooms, and they can pull hot, dusty attic air into the system.' },
+    { id: 'rodents', label: 'Rodent activity (droppings, nests, tunnels in insulation)', s: ['clean', 'sanit', 'rodent'],
+      letter: 'There is rodent activity in the attic: droppings, nests and tunnels through the insulation.',
+      health: 'Rodents leave droppings and urine that can spread bacteria and viruses, and they often chew on wiring.' },
+    { id: 'entry', label: 'Rodent entry points (eaves, gable vents, pipe and roof openings)', s: ['rodent'],
+      letter: 'I found openings where rodents can get into the attic, around the eaves, gable vents, and pipe and roof openings. Until these are sealed, rodents will keep coming back, even after a cleanup.' },
+    { id: 'odor', label: 'Strong urine / ammonia smell', s: ['sanit'],
+      letter: 'There is a strong urine (ammonia) smell in the attic.',
+      health: 'That smell comes from built-up urine, and it can make its way into your home and affect the air you breathe.' },
+    { id: 'comp', label: 'Compressed, settled or walked-on insulation', s: ['top'],
+      letter: 'In many areas the insulation is compressed and settled, from age and from being walked on.',
+      energy: 'Compressed insulation loses much of its R-value, so it no longer keeps the heat out the way it should.' },
+    { id: 'bare', label: 'Bare spots / uneven or missing insulation', s: ['top'],
+      letter: 'There are bare spots and areas where the insulation is thin, uneven or missing.',
+      energy: 'Bare spots let heat move straight through the ceiling, which makes some rooms hotter or colder than others and makes your system work harder.' },
+    { id: 'vents', label: 'Insulation blocking the soffit vents', s: ['baffle'],
+      letter: 'Insulation is blocking the soffit vents along the eaves.',
+      energy: 'Blocked vents stop the attic from breathing, which traps heat and moisture up there.' },
+    { id: 'hot', label: 'Attic overheating / poor ventilation', s: ['solar', 'baffle'],
+      letter: 'The attic is running very hot and isn’t ventilating well.',
+      energy: 'A hot attic pushes heat into your home all summer and puts extra strain on your AC.' },
+    { id: 'leaks', label: 'Air leaks (top plates, pipes, wires, can lights, dirty streaks)', s: ['air'],
+      letter: 'I found air leaks into the attic around the top plates, pipes, wires and light fixtures. The dark streaks in the insulation show where air is moving through.',
+      energy: 'Air leaks let your cooled and heated air escape into the attic and pull dusty attic air into your home.' },
+    { id: 'hatch', label: 'Attic hatch or pull-down stairs not sealed or insulated', s: ['air'],
+      letter: 'The attic hatch (or pull-down stairs) isn’t sealed or insulated.',
+      energy: 'An unsealed attic entrance works like an opening in your ceiling, letting conditioned air escape.' },
+    { id: 'dirty', label: 'Dirty / dusty ducts or return', s: ['dclean'],
+      letter: 'The ducts and the return are dirty and dusty.',
+      health: 'Dirty ducts blow dust and debris through your home every time the system runs.' },
+    { id: 'dead', label: 'Dead animal / heavy debris', s: ['clean', 'sanit'],
+      letter: 'There is a dead animal and heavy debris in the attic.',
+      health: 'A dead animal and debris bring odor, bacteria and insects, so they need to be removed and the area sanitized.' },
   ];
   const INSP_NOTES = [
-    { id: 'n_roof', label: 'Roof leak / water stains' }, { id: 'n_mold', label: 'Mold or microbial growth' },
-    { id: 'n_wire', label: 'Chewed or damaged wiring' }, { id: 'n_verm', label: 'Suspected vermiculite or asbestos' },
-    { id: 'n_struct', label: 'Structural damage' }, { id: 'n_pest', label: 'Insects or pests needing pest control' },
+    { id: 'n_roof', label: 'Roof leak / water stains', letter: 'I noticed signs of a roof leak (water stains). I recommend having a roofer take a look, because moisture can damage the wood and new insulation.' },
+    { id: 'n_mold', label: 'Mold or microbial growth', letter: 'I noticed what looks like mold or microbial growth. I recommend having it checked by a mold specialist.' },
+    { id: 'n_wire', label: 'Chewed or damaged wiring', letter: 'I noticed chewed or damaged wiring. Damaged wiring can be a fire risk, so I recommend having an electrician check it.' },
+    { id: 'n_verm', label: 'Suspected vermiculite or asbestos', letter: 'I noticed insulation that may be vermiculite, which can contain asbestos. It should be tested before anyone disturbs it.' },
+    { id: 'n_struct', label: 'Structural damage', letter: 'I noticed possible structural damage. I recommend having it checked by a qualified contractor.' },
+    { id: 'n_pest', label: 'Insects or pests needing pest control', letter: 'I noticed insects or pests that should be handled by a pest control company.' },
   ];
   const INSP_ICONS = {
     paw: '<circle cx="6.5" cy="9" r="1.8"/><circle cx="10" cy="5.5" r="1.8"/><circle cx="14" cy="5.5" r="1.8"/><circle cx="17.5" cy="9" r="1.8"/><path d="M12 11c-3 0-5.5 3.5-5.5 6 0 1.5 1.2 2.5 2.7 2.5 1.2 0 1.8-.6 2.8-.6s1.6.6 2.8.6c1.5 0 2.7-1 2.7-2.5 0-2.5-2.5-6-5.5-6z"/>',
@@ -3012,7 +3074,54 @@
     const over = (x) => Object.assign({}, x, cat.items[x.id] || {}, { pic: cat.pics[x.id] || '', hidden: cat.hidden.indexOf(x.id) >= 0 });
     const services = INSP_SERVICES.map(over).concat(cat.custom.map((x) => Object.assign({ icon: 'plus', own: true }, x, { pic: cat.pics[x.id] || '', hidden: cat.hidden.indexOf(x.id) >= 0 })));
     const findings = INSP_FINDINGS.map(over);
-    return { services: includeHidden ? services : services.filter((x) => !x.hidden), findings: includeHidden ? findings : findings.filter((x) => !x.hidden), cat };
+    const notes = INSP_NOTES.map(over);
+    return { services: includeHidden ? services : services.filter((x) => !x.hidden), findings: includeHidden ? findings : findings.filter((x) => !x.hidden), notes, cat };
+  }
+
+  // "Write it for me": the proposal letter (Your part) from what was saved at the inspection —
+  // what I found, why it matters (energy, health), other things noticed, and what we recommend. Plain text you can edit.
+  function inspLetter(c, insp) {
+    insp = insp && typeof insp === 'object' ? insp : {};
+    const L = inspLists(true);
+    const found = insp.found || {}, noted = insp.notes || {}, on = insp.on || {}, sel = insp.sel || {};
+    const first = firstName(c) || 'there';
+    const list = (a) => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : a[0] || '';
+    const animals = list([].concat((sel.excl || {}).animal || []).filter((x) => x && x !== 'Other').map((x) => x.toLowerCase()));
+    // "-" means the line was left empty on purpose in Settings.
+    const sentence = (t) => { t = String(t || '').trim().replace(/\s+/g, ' '); if (!t || t === '-') return ''; t = t.charAt(0).toUpperCase() + t.slice(1); return /[.!?]$/.test(t) ? t : t + '.'; };
+    const fill = (t, s) => {
+      s = s || {};
+      const types = [].concat(s.type || []).filter(Boolean).map((x) => x.toLowerCase());
+      return String(t || '').replace(/\{animal\}/g, animals ? ' (' + animals + ')' : '').replace(/\{size\}/g, '')
+        .replace(/\{type\}/g, (m, i, all) => (/\{type\}insulation/.test(all) ? (types.length ? list(types) + ' ' : '') : (list(types) || 'fiberglass').replace(/^blown /, '')))
+        .replace(/\{r\}/g, s.r || 'R-49').replace(/\{qty\}/g, s.qty || '1').replace(/\{act\}/g, (s.act || 'Repair').toLowerCase());
+    };
+    const fs = L.findings.filter((x) => found[x.id]);
+    const ns = L.notes.filter((x) => noted[x.id]);
+    const extra = sentence(insp.extra);
+    const recs = L.services.concat((insp.custom || []).map((x) => Object.assign({ own: true }, x))).filter((v) => on[v.id]).map((v) => {
+      const s = sel[v.id] || {};
+      const tpl = v.id === 'excl' && s.method === 'Seal only' ? (v.rec2 || v.rec) : v.rec;
+      if (tpl) return sentence(fill(tpl, s));
+      const sc = String(fill(v.scope || '', s)).trim();
+      return sentence(v.name + (sc && sc !== v.name ? ': ' + sc.charAt(0).toLowerCase() + sc.slice(1) : ''));
+    });
+    if (!fs.length && !ns.length && !extra && !recs.length) return '';
+    const out = ['Hi ' + first + ',', 'Thank you for letting me inspect your attic. Here is what I found, why it matters, and what I recommend to fix it.'];
+    if (fs.length || extra) { out.push('What I Found'); fs.forEach((x) => out.push(sentence(fill(x.letter || x.label)))); if (extra) out.push(extra); }
+    const en = fs.map((x) => sentence(x.energy)).filter(Boolean), he = fs.map((x) => sentence(x.health)).filter(Boolean);
+    if (en.length || he.length) {
+      out.push('Why It Matters');
+      if (en.length) out.push('Energy and comfort: ' + en.join(' '));
+      if (he.length) out.push('Health and safety: ' + he.join(' '));
+    }
+    if (ns.length) { out.push('Other Things I Noticed'); ns.forEach((x) => out.push(sentence(x.letter || x.label))); }
+    if (recs.length) {
+      out.push('My Recommendation');
+      out.push('Here is what I recommend:\n' + recs.map((t, i) => (i + 1) + '. ' + t).join('\n'));
+      out.push('Once this work is done, your attic will be in good shape again, helping keep your home healthy, comfortable and energy efficient. You will find the price below.');
+    }
+    return out.join('\n\n');
   }
 
   // On-phone storage (IndexedDB): the waiting saves and photos, and copies of the service pictures.
@@ -3105,7 +3214,7 @@
     const prev = j.inspection && typeof j.inspection === 'object' ? j.inspection : {};
     return { jobId: j.id, customerId: j.customerId, step: 1, found: prev.found || {}, notes: prev.notes || {}, on: prev.on || {}, sel: prev.sel || {},
       sqft: prev.sqft || '', custom: prev.custom || [], scope: j.scope || '', scopeEdited: !!j.scope, genScope: '', price: j.price ? String(j.price) : '',
-      pct: prev.pct != null ? String(prev.pct) : '10', priv: '', photos: prev.photos || {}, picked: prev.picked || {}, jobDate: j.jobDate || '', endDate: j.endDate || '', startedAt: Date.now() };
+      pct: prev.pct != null ? String(prev.pct) : '10', priv: '', photos: prev.photos || {}, picked: prev.picked || {}, extra: prev.extra || '', jobDate: j.jobDate || '', endDate: j.endDate || '', startedAt: Date.now() };
   }
   const saveDraft = (d) => { try { localStorage.setItem(draftKey(d.jobId), JSON.stringify(d)); } catch (e) { /* phone storage full */ } };
   const numOf = (v) => Number(String(v == null ? '' : v).replace(/[^0-9.]/g, '')) || 0;
@@ -3200,7 +3309,9 @@
       body = '<p class="ip-intro">Tap what you see. The matching services get checked for you on the next screen. Photos are saved as <b>Before</b> photos.</p>' +
         L.findings.map((f) => findRow(f, 'find')).join('') +
         '<h2 class="ip-h" style="margin-top:20px">Note only <span class="muted small">(goes on record, never in the scope)</span></h2>' +
-        INSP_NOTES.map((f) => findRow(f, 'note')).join('');
+        L.notes.map((f) => findRow(f, 'note')).join('') +
+        '<label class="f ip-extra"><span>Anything else you noticed <span class="hint">goes into the proposal letter the way you write it</span></span>' +
+          '<textarea id="ip-extra" rows="3" placeholder="e.g. The insulation is very old and already turning into dust.">' + esc(d.extra || '') + '</textarea></label>';
       foot = '<button type="button" class="ip-next" id="ip-next">Next: services</button>';
     } else if (d.step === 2) {
       const all = L.services.concat(d.custom.map((x) => Object.assign({ icon: 'plus', own: true, line: '' }, x)));
@@ -3257,6 +3368,7 @@
     if (next) next.onclick = () => set((x) => { x.step++; }, { top: true });
 
     if (d.step === 1) {
+      $('#ip-extra').oninput = (e) => { const cur = loadDraft(j); cur.extra = e.target.value; saveDraft(cur); };
       $$('[data-find]').forEach((b) => { b.onclick = () => set((x) => { const id = b.dataset.find; const f = INSP_FINDINGS.find((y) => y.id === id); x.found[id] = !x.found[id]; if (x.found[id] && f) f.s.forEach((s) => { x.on[s] = true; }); }); });
       $$('[data-note]').forEach((b) => { b.onclick = () => set((x) => { x.notes[b.dataset.note] = !x.notes[b.dataset.note]; }); });
       // Marks the finding (or note) as found once it has a photo.
@@ -3358,10 +3470,10 @@
         const noted = INSP_NOTES.filter((n) => d.notes[n.id]).map((n) => n.label);
         const svcs = L.services.concat(d.custom).filter((v) => d.on[v.id]).map((v) => v.name);
         const summary = 'Inspection' + (found.length ? '\nFound: ' + found.join('; ') : '') + (svcs.length ? '\nServices: ' + svcs.join(', ') : '') +
-          (noted.length ? '\nNoted conditions (not in scope): ' + noted.join(', ') : '') + (p ? '\nPrice: ' + money(p) + ' (deposit ' + money(dep) + ')' : '') +
+          (noted.length ? '\nNoted conditions (not in scope): ' + noted.join(', ') : '') + (String(d.extra || '').trim() ? '\nAlso noticed: ' + String(d.extra).trim() : '') + (p ? '\nPrice: ' + money(p) + ' (deposit ' + money(dep) + ')' : '') +
           (d.jobDate ? '\nExpected: ' + fmtDate(d.jobDate) + (d.endDate && d.endDate !== d.jobDate ? ' – ' + fmtDate(d.endDate) : '') : '') + (d.priv.trim() ? '\nPrivate note: ' + d.priv.trim() : '');
         return { customerId: c.id, jobId: j.id, clientId: 'ins' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
-          inspection: { found: d.found, notes: d.notes, on: d.on, sel: d.sel, sqft: d.sqft, custom: d.custom, pct: numOf(d.pct), photos: d.photos, picked: d.picked || {} },
+          inspection: { found: d.found, notes: d.notes, on: d.on, sel: d.sel, sqft: d.sqft, custom: d.custom, pct: numOf(d.pct), photos: d.photos, picked: d.picked || {}, extra: String(d.extra || '').slice(0, 2000) },
           scope: d.scope, price: p ? String(p) : '', deposit: p ? String(dep) : '', jobDate: d.jobDate || '', endDate: d.endDate || '', summary };
       };
       // Save: straight away when there's signal, otherwise it waits on the phone and goes up later.
@@ -3400,6 +3512,7 @@
           if (left && !confirm(left + ' photo' + (left > 1 ? 's have' : ' has') + ' not uploaded yet, so the proposal would go without ' + (left > 1 ? 'them' : 'it') + '. Continue anyway?')) { done(); return; }
           if (j.photoJobId) delete S.photos[j.photoJobId];
           localStorage.removeItem(draftKey(j.id)); S.inspecting = false;
+          S.autoLetter = j.id; // the proposal opens with the letter written from this inspection
           location.hash = '#/c/' + c.id + '/j/' + j.id + '/proposal';
         } catch (err) { toast(err.message, { bad: true }); done(); }
       };
@@ -3480,7 +3593,9 @@
       '<p class="muted small" style="margin:0 0 16px">Pictures and wording used in Inspection mode. Changes show for both of you. Pictures are made smaller on the phone and kept in the company Google Drive.</p>' +
       '<section class="card" style="max-width:900px;margin-bottom:18px"><div class="row"><h2>Services</h2><span class="spacer"></span><button type="button" class="btn primary" id="ips-add">+ Add a service</button></div>' +
         L.services.map((v) => row(v, 'svc')).join('') + '</section>' +
-      '<section class="card" style="max-width:900px"><h2>Findings</h2><p class="muted small" style="margin:4px 0 8px">A picture here is optional; without one, findings show as a simple list.</p>' + L.findings.map((v) => row(v, 'find')).join('') + '</section>';
+      '<section class="card" style="max-width:900px"><h2>Findings</h2><p class="muted small" style="margin:4px 0 8px">A picture here is optional; without one, findings show as a simple list. <b>Edit wording</b> also changes what “Write it for me” says in the proposal letter.</p>' + L.findings.map((v) => row(v, 'find')).join('') + '</section>' +
+      '<section class="card" style="max-width:900px;margin-top:18px"><h2>Note only</h2><p class="muted small" style="margin:4px 0 8px">Things you note but don’t fix. Never in the scope; the proposal letter mentions them under “Other things I noticed”.</p>' +
+        L.notes.map((v) => '<div class="ips-row"><div class="ips-txt"><b>' + esc(v.label) + '</b></div><div class="ips-btns"><button type="button" class="btn small link" data-edit="' + esc('note|' + v.id) + '">Edit wording</button></div></div>').join('') + '</section>';
     app.innerHTML = shell('settings', html);
     bindShell();
     loadPics(L.services.concat(L.findings).map((x) => x.pic).filter(Boolean));
@@ -3513,15 +3628,21 @@
     const editor = (kind, v) => {
       const isNew = !v;
       v = v || { id: 'own' + Date.now().toString(36), name: '', line: '', scope: '' };
-      const def = kind === 'svc' ? INSP_SERVICES.find((x) => x.id === v.id) : INSP_FINDINGS.find((x) => x.id === v.id);
+      const def = kind === 'svc' ? INSP_SERVICES.find((x) => x.id === v.id) : (kind === 'note' ? INSP_NOTES : INSP_FINDINGS).find((x) => x.id === v.id);
+      const ta = (name, label, rows, hint) => '<label class="f" style="margin-top:10px">' + label + (hint ? ' <span class="hint">' + hint + '</span>' : '') + '<textarea name="' + name + '" rows="' + rows + '">' + esc(v[name] === '-' ? '' : v[name] || '') + '</textarea></label>';
       const tokens = def && def.opts ? '<p class="muted small" style="margin:6px 0 0">Keep the words in {curly brackets}: they fill in from your taps — ' +
         esc(['{size} attic size'].concat(def.opts.map((o) => ({ type: '{type} insulation type', r: '{r} R-value', qty: '{qty} how many', act: '{act} Replace/Repair', animal: '{animal} animal', method: '' })[o.k]).filter(Boolean)).join(', ')) + '.</p>' : '';
       const m = openModal(isNew ? 'Add a service' : 'Edit wording', '<form id="ipsform">' +
         (kind === 'svc' ? '<label class="f">Name<input name="name" value="' + esc(v.name) + '" required autocomplete="off"></label>' +
           '<label class="f" style="margin-top:10px">Customer line <span class="hint">shown on the card</span><textarea name="line" rows="2">' + esc(v.line) + '</textarea></label>' +
           '<label class="f" style="margin-top:10px">Wording in the scope' + (v.id === 'excl' ? ' (door + cameras)' : '') + '<textarea name="scope" rows="3">' + esc(v.scope) + '</textarea></label>' +
-          (v.id === 'excl' ? '<label class="f" style="margin-top:10px">Wording in the scope (seal only)<textarea name="scope2" rows="3">' + esc(v.scope2) + '</textarea></label>' : '') + tokens
-        : '<label class="f">Finding<input name="label" value="' + esc(v.label) + '" required autocomplete="off"></label>') +
+          (v.id === 'excl' ? '<label class="f" style="margin-top:10px">Wording in the scope (seal only)<textarea name="scope2" rows="3">' + esc(v.scope2) + '</textarea></label>' : '') +
+          ta('rec', 'In the proposal letter' + (v.id === 'excl' ? ' (door + cameras)' : ''), 3, 'under “My recommendation”') +
+          (v.id === 'excl' ? ta('rec2', 'In the proposal letter (seal only)', 3) : '') + tokens
+        : '<label class="f">' + (kind === 'note' ? 'Note' : 'Finding') + '<input name="label" value="' + esc(v.label) + '" required autocomplete="off"></label>' +
+          ta('letter', 'In the proposal letter', 3, kind === 'note' ? 'under “Other things I noticed”' : 'under “What I found”') +
+          (kind === 'find' ? ta('energy', 'Why it matters: energy and comfort', 3, 'leave empty if it doesn’t apply') + ta('health', 'Why it matters: health and safety', 3, 'leave empty if it doesn’t apply') +
+            (v.id === 'wild' ? '<p class="muted small" style="margin:6px 0 0">Keep {animal}: it fills in from the animals you pick under Wildlife exclusion.</p>' : '') : '')) +
         '<p class="err" id="ipserr"></p><div class="row" style="margin-top:12px"><button class="btn primary">Save</button><button type="button" class="btn" data-close>Cancel</button>' +
         (def ? '<span class="spacer"></span><button type="button" class="btn link" id="ipsreset">Back to the original wording</button>' : '') + '</div></form>');
       const f = $('#ipsform', m);
@@ -3530,10 +3651,15 @@
       f.onsubmit = (e) => {
         e.preventDefault();
         const cat = inspCatalog();
-        if (kind === 'find') { cat.items[v.id] = { label: f.label.value.trim() }; }
-        else {
-          const vals = { name: f.name.value.trim(), line: f.line.value.trim(), scope: f.scope.value.trim() };
+        // An emptied box means "nothing" for the why-it-matters lines, and "the original wording" for the others.
+        if (kind === 'find' || kind === 'note') {
+          const vals = { label: f.label.value.trim(), letter: f.letter.value.trim() };
+          if (kind === 'find') { vals.energy = f.energy.value.trim() || '-'; vals.health = f.health.value.trim() || '-'; }
+          cat.items[v.id] = vals;
+        } else {
+          const vals = { name: f.name.value.trim(), line: f.line.value.trim(), scope: f.scope.value.trim(), rec: f.rec.value.trim() };
           if (f.scope2) vals.scope2 = f.scope2.value.trim();
+          if (f.rec2) vals.rec2 = f.rec2.value.trim();
           if (!vals.name) { $('#ipserr', m).textContent = 'Give it a name.'; return; }
           if (v.own || isNew) { cat.custom = cat.custom.filter((x) => x.id !== v.id); cat.custom.push(Object.assign({ id: v.id }, vals, { scope: vals.scope || vals.name })); }
           else cat.items[v.id] = vals;
@@ -3542,7 +3668,7 @@
       };
     };
     $('#ips-add').onclick = () => editor('svc', null);
-    $$('[data-edit]').forEach((b) => { b.onclick = () => { const [kind, id] = b.dataset.edit.split('|'); const list = kind === 'svc' ? L.services : L.findings; editor(kind, list.find((x) => x.id === id)); }; });
+    $$('[data-edit]').forEach((b) => { b.onclick = () => { const [kind, id] = b.dataset.edit.split('|'); const list = kind === 'svc' ? L.services : kind === 'note' ? L.notes : L.findings; editor(kind, list.find((x) => x.id === id)); }; });
   }
 
   function render() {
