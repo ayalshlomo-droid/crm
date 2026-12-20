@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.4.2';
+  const APP_VERSION = '2.4.4';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -3747,8 +3747,10 @@
   // Booked (with the customer) / lost / back to open — a line goes into the lead's history too.
   function markLead(l, stage, customerId) {
     const text = stage === 'booked' ? (customerId && custById(customerId) ? 'Added to the CRM as ' + custById(customerId).name : 'Added to the CRM') : stage === 'lost' ? 'Marked lost' : 'Back to open';
-    return saveLead(l, { stage, customerId: customerId || '', followUp: stage === 'booked' || stage === 'lost' ? '' : undefined, log: { kind: 'stage', text } });
+    return saveLead(l, { stage, customerId: customerId || '', followUp: stage === 'booked' || stage === 'lost' ? '' : undefined, log: { kind: 'stage', text }, snap: stage === 'booked' || stage === 'lost' ? leadSnap(l) : undefined });
   }
+  // Kept with a booked / lost lead, so it can still be found after it leaves the 60 days.
+  const leadSnap = (l) => ({ name: l.name, phone: l.phone, email: l.email, zip: l.zip, at: l.at, from: l.from, tab: l.tab || '', service: ((l.details || []).find((x) => x[0] === 'Interested in') || [])[1] || '' });
   function leadWhen(iso) {
     const d = new Date(iso); if (isNaN(d)) return '';
     const days = Math.floor((new Date(todayStr() + 'T00:00') - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
@@ -3798,7 +3800,14 @@
     const due = rest.filter(leadDue).sort((a, b) => (a.followUp < b.followUp ? -1 : 1));
     const fresh = rest.filter((l) => !leadDue(l) && l.status === 'new');
     const waiting = rest.filter((l) => !leadDue(l) && l.status !== 'new').sort((a, b) => ((a.followUp || '9') < (b.followUp || '9') ? -1 : 1));
-    const done = all.filter((l) => !leadOpen(l) && mineOk(l)).slice(0, 40);
+    const booked = all.filter((l) => l.status === 'booked' && mineOk(l)).slice(0, 60);
+    const lostList = all.filter((l) => l.status === 'lost' && mineOk(l));
+    const q = String(S.leadQ || '').trim().toLowerCase(), qd = q.replace(/\D/g, '');
+    const hits = q ? all.filter((l) => String(l.name || '').toLowerCase().indexOf(q) >= 0 || String(l.email || '').toLowerCase().indexOf(q) >= 0 ||
+      (qd.length >= 3 && String(l.phone || '').replace(/\D/g, '').indexOf(qd) >= 0)) : [];
+    // A lost lead with the same phone or email (someone who came back).
+    const lostBefore = (l) => { const ph = digits10(l.phone), em = String(l.email || '').trim().toLowerCase();
+      return all.find((x) => x !== l && x.status === 'lost' && ((ph && digits10(x.phone) === ph) || (em && String(x.email || '').trim().toLowerCase() === em))); };
     const today = todayStr();
     const ageTxt = (iso) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; };
     const fuTxt = (d) => d < today ? 'overdue since ' + new Date(d + 'T12:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : d === today ? 'today' : new Date(d + 'T12:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
@@ -3828,6 +3837,7 @@
         (last ? '<div class="lead-last"><span class="muted small">Last: ' + esc(leadWhen(last.at)) + (whoName(last.by) ? ' · ' + esc(whoName(last.by)) : '') + '</span> ' + esc(last.text) + '</div>' : '') +
         histHtml(l) +
         (m ? '<div class="lead-known">Already in the CRM: <a href="#/c/' + esc(m.id) + '">' + esc(m.name) + ' →</a></div>' : '') +
+        ((lb) => lb ? '<div class="lead-known">Lost before' + (lb.lostReason ? ' (' + esc(lb.lostReason) + ')' : '') + ' · came in ' + esc(leadWhen(lb.at)) + ' — see the Lost tab.</div>' : '')(lostBefore(l)) +
         (all4 && leadDue(l) && !m ? '<div class="lead-known">All 4 messages sent and no answer yet. Mark it lost, or set another follow-up.</div>' : '') +
         '<div class="row lead-btns">' +
           '<button type="button" class="btn navy" data-llog="' + esc(l.id) + '">📝 Contacted / note</button>' +
@@ -3848,20 +3858,47 @@
       '<p class="muted small" style="margin:4px 0 10px">Facebook/Instagram lead forms, website form emails and leads you add, last 60 days. Nothing goes into the CRM until you tap <b>Add to CRM</b>.</p>' +
       '<div class="pills" style="margin:0 0 6px">' + pills + '</div>' +
       errs.map((e) => '<div class="warn-box">' + esc(e) + '</div>').join('') +
-      (!st ? '<div class="muted" id="lloading">Looking for new leads…</div>'
-        : sec('Follow up today', due, 'red') +
-          sec('New — not contacted yet', fresh, '', due.length || waiting.length ? '' : 'No new leads right now.' + (st.at ? ' Checked ' + leadWhen(st.at) + '.' : '')) +
-          sec('Waiting for a reply', waiting) +
-          sec('Already in the CRM', known) +
-          (done.length ? '<details class="lead-done"><summary>Booked and lost (' + done.length + ')</summary>' + done.map((l) => '<div class="row lead-done-row"><span><b>' + esc(l.name) + '</b> ' + chip(l) + ' <span class="muted small">' + esc(leadWhen(l.at)) + ' · ' +
-              (l.status === 'booked' ? 'booked' : 'lost' + (l.lostReason ? ': ' + esc(l.lostReason) : '')) + '</span></span><span class="spacer"></span>' +
-              (l.status === 'booked' && l.customerId && custById(l.customerId) ? '<a class="btn small" href="#/c/' + esc(l.customerId) + '">Open</a>' : '') +
-              '<button type="button" class="btn small link" data-lback="' + esc(l.id) + '">Back to open</button></div>').join('') + '</details>' : ''));
+      (!st ? '<div class="muted" id="lloading">Looking for new leads…</div>' : (() => {
+        // One group at a time — tap a tab instead of scrolling past the others.
+        const groups = [['due', 'Follow up', due], ['new', 'New', fresh], ['waiting', 'Waiting', waiting], ['known', 'In CRM', known], ['booked', 'Booked', booked], ['lost', 'Lost', lostList]];
+        let tab = S.leadTab;
+        if (!groups.some((g) => g[0] === tab)) tab = due.length ? 'due' : 'new';
+        S.leadTab = tab;
+        const bar = '<div class="lead-tabs" role="tablist">' + groups.map(([k, t, list]) => '<button type="button" role="tab" class="lead-tab' + (tab === k && !q ? ' on' : '') + (k === 'due' && list.length ? ' red' : '') + '" data-ltab="' + k + '" aria-selected="' + (tab === k && !q) + '">' +
+          t + ' <span class="lead-tab-n">' + list.length + '</span></button>').join('') + '</div>';
+        // Booked: a short row with the customer. Lost: the whole card (phone, email, why) so you can find them if they come back.
+        const bookedRow = (l) => '<div class="row lead-done-row"><span><b>' + esc(l.name) + '</b> ' + chip(l) + ' <span class="muted small">' + esc(leadWhen(l.at)) + ' · booked</span></span><span class="spacer"></span>' +
+          (l.customerId && custById(l.customerId) ? '<a class="btn small" href="#/c/' + esc(l.customerId) + '">Open customer</a>' : '') +
+          '<button type="button" class="btn small link" data-lback="' + esc(l.id) + '">Back to open</button></div>';
+        const lostCard = (l) => '<div class="card lead lost" data-lead="' + esc(l.id) + '">' +
+          '<div class="row lead-top"><b class="lead-name">' + esc(l.name) + '</b>' + chip(l) + '<span class="spacer"></span><span class="muted small">' + esc(leadWhen(l.at)) + '</span></div>' +
+          '<div class="lead-status late">Lost' + (l.lostReason ? ': ' + esc(l.lostReason) : '') + '</div>' +
+          '<div class="lead-contact">' + (l.phone ? '<a href="tel:' + esc(tel(l.phone)) + '">' + esc(l.phone) + '</a>' : '') + (l.email ? '<a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a>' : '') +
+            (l.zip ? '<span>Zip ' + esc(l.zip) + '</span>' : '') + '</div>' +
+          ((l.details || []).length ? '<div class="lead-det">' + l.details.map((x) => '<div><span class="muted">' + esc(x[0]) + ':</span> ' + esc(x[1]) + '</div>').join('') + '</div>' : '') +
+          histHtml(l) +
+          '<div class="row lead-btns"><button type="button" class="btn" data-llog="' + esc(l.id) + '">📝 Note</button><span class="spacer"></span><button type="button" class="btn primary" data-lback="' + esc(l.id) + '">They came back — reopen</button></div></div>';
+        const any = (l) => l.status === 'lost' ? lostCard(l) : l.status === 'booked' ? '<div class="card lead-done">' + bookedRow(l) + '</div>' : card(l);
+        const body = q ? '<h2 class="lead-sec">Search: “' + esc(S.leadQ) + '” <span class="muted small">(' + hits.length + ')</span></h2>' + (hits.length ? hits.map(any).join('') : '<div class="card muted small">No lead with that name, phone or email in the last 60 days (or lost in the last year).</div>')
+          : tab === 'due' ? sec('Follow up today', due, 'red', 'No follow-ups due today.')
+          : tab === 'new' ? sec('New — not contacted yet', fresh, '', 'No new leads right now.' + (st.at ? ' Checked ' + leadWhen(st.at) + '.' : ''))
+          : tab === 'waiting' ? sec('Waiting for a reply', waiting, '', 'Nobody is waiting for a reply.')
+          : tab === 'known' ? sec('Already in the CRM', known, '', 'None — no open lead matches a customer.')
+          : tab === 'booked' ? '<h2 class="lead-sec">Booked <span class="muted small">(' + booked.length + ')</span></h2>' + (booked.length ? '<div class="card lead-done">' + booked.map(bookedRow).join('') + '</div>' : '<div class="card muted small">No booked leads yet.</div>')
+          : '<h2 class="lead-sec">Lost <span class="muted small">(' + lostList.length + ')</span></h2><p class="muted small" style="margin:0 0 8px">Kept for a year. If one of them contacts you again, tap “They came back — reopen”.</p>' +
+            (lostList.length ? lostList.map(lostCard).join('') : '<div class="card muted small">No lost leads.</div>');
+        return '<input class="ip-search lead-search" id="lsearch" type="search" placeholder="Search leads: name, phone, email" aria-label="Search leads" value="' + esc(S.leadQ || '') + '">' + bar + body;
+      })());
     app.innerHTML = shell('leads', html);
     bindShell();
     const byId = (id) => all.find((x) => x.id === id);
     const again = () => { if (location.hash === '#/leads') renderLeads(); };
     $$('[data-lf]').forEach((b) => { b.onclick = () => { S.leadFilter = b.dataset.lf; renderLeads(); }; });
+    $$('[data-ltab]').forEach((b) => { b.onclick = () => { S.leadTab = b.dataset.ltab; S.leadQ = ''; renderLeads(); window.scrollTo(0, 0); }; });
+    const ls = $('#lsearch');
+    if (ls) ls.oninput = () => { S.leadQ = ls.value; const pos = ls.selectionStart; renderLeads(); const n = $('#lsearch'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* */ } } };
+    const tabsEl = $('.lead-tabs'), headEl = $('header.top');
+    if (tabsEl && headEl) tabsEl.style.top = headEl.offsetHeight + 'px'; // the tab row stays under the header while you scroll
     $('#lrefresh').onclick = async (e) => {
       const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…';
       try { await loadLeads(true); again(); } catch (err) { b.disabled = false; b.textContent = '↻ Check now'; toast(err.message, { bad: true }); }
@@ -3956,7 +3993,7 @@
       e.preventDefault();
       const note = f.note.value.trim();
       const reason = why || (note ? 'Other' : 'No reason given');
-      try { await saveLead(l, { stage: 'lost', lostReason: reason, followUp: '', log: { kind: 'stage', text: 'Marked lost: ' + reason + (note ? ' — ' + note : '') } }); closeModal(); toast('Moved to Booked and lost'); done(); }
+      try { await saveLead(l, { stage: 'lost', lostReason: reason, followUp: '', snap: leadSnap(l), log: { kind: 'stage', text: 'Marked lost: ' + reason + (note ? ' — ' + note : '') } }); closeModal(); toast('Moved to Booked and lost'); done(); }
       catch (err) { toast(err.message, { bad: true }); }
     };
   }
