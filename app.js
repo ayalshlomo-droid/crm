@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.3.0';
+  const APP_VERSION = '2.4.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -500,7 +500,7 @@
         form.dataset.dirty = '';
         if (lead) { // the lead leaves the "new" list
           S.leadPrefill = null;
-          markLead(lead, 'added', out.customer.id).catch(() => toast('Customer added — but the lead is still in the Leads list. Tap “Done” there.', { bad: true }));
+          markLead(lead, 'booked', out.customer.id).catch(() => toast('Customer added — but the lead is still in the Leads list. Tap “Done” there.', { bad: true }));
         }
         toast(isNew ? 'Customer added' : 'Saved');
         location.hash = '#/c/' + out.customer.id;
@@ -2678,6 +2678,9 @@
       '<h2 style="margin-top:22px">Completion report</h2>' + fld('reportFinePrint', 'Acceptance text', 6) +
       '<h2 style="margin-top:22px">On every proposal</h2>' + fld('whyText', 'Why choose Attic Safe', 3) + fld('reviewsUrl', 'Reviews link') + fld('reviewRequestUrl', 'Review request link', 0, 'Sent when you ask a customer for a review') + fld('processUrl', 'Our process link') +
       fld('financingText', 'Financing text', 2) + fld('financingUrl', 'Financing application link') + fld('closingText', 'Closing line', 3, '{first} = the customer’s first name') +
+      '<h2 style="margin-top:22px" id="leadset">Lead messages</h2><p class="muted small" style="margin:4px 0 0">Sent with <b>💬 Send message</b> on the Leads screen (through Google Voice). {first} = their first name, {service} = what they asked about, {me} = your name (Eli / Owen).</p>' +
+        fld('leadMsg1', 'Message 1 — first contact', 5) + fld('leadMsg2', 'Message 2', 3) + fld('leadMsg3', 'Message 3', 3) + fld('leadMsg4', 'Message 4 — last one', 4) +
+        fld('leadGaps', 'Days until the next follow-up', 0, 'After messages 1, 2, 3 and 4, separated by commas — e.g. 1,2,3,7') +
       '<h2 style="margin-top:22px">Company lines on documents</h2>' + fld('companyLine', 'Contractor (on the agreement)') + fld('footerLine', 'Footer on every page') +
       '<h2 style="margin-top:22px">Drive time</h2>' + fld('homeAddress', 'Start address', 0, 'Drive times to customers are measured from here') +
       // Payments: Square test / real money, and what the customer's payment page shows for Zelle and checks.
@@ -3715,8 +3718,22 @@
     return S.customers.find((c) => (ph && [c.phone].concat((c.contacts || []).map((x) => x.phone)).some((x) => digits10(x) === ph)) ||
       (em && [c.email].concat((c.contacts || []).map((x) => x.email)).some((x) => String(x || '').trim().toLowerCase() === em))) || null;
   }
-  const newLeads = () => ((S.leads && S.leads.leads) || []).filter((l) => l.status === 'new');
-  const newLeadCount = () => newLeads().filter((l) => !leadMatch(l)).length;
+  const LEAD_STAGE = { new: 'New', contacted: 'Contacted', waiting: 'Waiting for reply', booked: 'Booked', lost: 'Lost' };
+  const LOST_REASONS = ['No answer', 'Price', 'Went with someone else', 'Outside our area', 'Not interested any more', 'Spam / fake'];
+  const LEAD_SOURCES = ['Phone call'].concat(SOURCES);
+  const allLeads = () => (S.leads && S.leads.leads) || [];
+  const leadOpen = (l) => l.status !== 'booked' && l.status !== 'lost';
+  const leadDue = (l) => leadOpen(l) && !!l.followUp && l.followUp <= todayStr();
+  // The red count in the menu: open leads that need you now (new, or follow-up due), not already customers.
+  const newLeadCount = () => allLeads().filter((l) => leadOpen(l) && !leadMatch(l) && (l.status === 'new' || leadDue(l))).length;
+  const ymdPlus = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const whoName = (id) => ((S.users || []).find((u) => u.id === id) || {}).name || '';
+  async function saveLead(l, change) {
+    const r = await api('leadSave', Object.assign({ id: l.id, name: l.name, source: l.source }, change));
+    Object.assign(l, r.lead);
+    drawLeadBadge();
+    return l;
+  }
   function drawLeadBadge() {
     const b = $('#leads-badge'); if (!b) return;
     const n = newLeadCount(); b.textContent = n; b.hidden = !n;
@@ -3727,10 +3744,10 @@
     drawLeadBadge();
     return r;
   }
-  async function markLead(l, status, customerId) {
-    await api('leadAction', { id: l.id, status, customerId: customerId || '', name: l.name, source: l.source });
-    l.status = status; l.customerId = customerId || ''; l.markedBy = S.user.id;
-    drawLeadBadge();
+  // Booked (with the customer) / lost / back to open — a line goes into the lead's history too.
+  function markLead(l, stage, customerId) {
+    const text = stage === 'booked' ? (customerId && custById(customerId) ? 'Added to the CRM as ' + custById(customerId).name : 'Added to the CRM') : stage === 'lost' ? 'Marked lost' : 'Back to open';
+    return saveLead(l, { stage, customerId: customerId || '', followUp: stage === 'booked' || stage === 'lost' ? '' : undefined, log: { kind: 'stage', text } });
   }
   function leadWhen(iso) {
     const d = new Date(iso); if (isNaN(d)) return '';
@@ -3738,25 +3755,46 @@
     const t = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
     return (days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })) + ', ' + t;
   }
-  // The first message to a new lead (sent from Google Voice through the phone's share list).
-  function leadMessage(l) {
-    const first = String(l.name || '').trim().split(/\s+/)[0] || 'there';
+  // The 4 follow-up messages (Settings → Lead messages). {first} {service} {me}.
+  const LEAD_MSG_DEFAULTS = [
+    'Hi {first}\nI received your inquiry about {service}\nHow can I help?\n{me}\nAttic Safe',
+    'Hi {first}, are you still interested in {service}?\n{me}\nAttic Safe',
+    'Hi {first}, would you like to schedule a free attic inspection?\n{me}\nAttic Safe',
+    'Hi {first}, I’ve tried reaching you a few times. Do you still need our services, or would you like me to take you off our follow-up list?\n{me}\nAttic Safe'];
+  const leadGaps = () => { const g = String((S.settings && S.settings.leadGaps) || '1,2,3,7').split(',').map((x) => Math.max(0, parseInt(x, 10) || 0)); while (g.length < 4) g.push(7); return g; };
+  function leadService(l) {
     const want = ((l.details || []).find((x) => x[0] === 'Interested in') || [])[1] || '';
-    const svc = !want || /more than one|other|not sure/i.test(want) ? 'our attic services' : want.toLowerCase().replace(/\bsanitation\b/, 'sanitizing');
-    const me = String((S.user && S.user.display) || (S.user && S.user.name) || '').trim().split(/\s+/)[0];
-    return 'Hi ' + first + '\nI received your inquiry about ' + svc + '\nHow can I help?\n' + me + '\nAttic Safe';
+    return !want || /more than one|other|not sure/i.test(want) ? 'our attic services' : want.toLowerCase().replace(/\bsanitation\b/, 'sanitizing');
   }
-  // Opens the phone's share list (pick Google Voice). Where there is none (a computer), the message is copied and Google Voice opens.
-  async function contactLead(l) {
-    const text = leadMessage(l);
+  function leadMessage(l, n) {
+    n = Math.min(4, Math.max(1, n || 1));
+    const tpl = String((S.settings && S.settings['leadMsg' + n]) || LEAD_MSG_DEFAULTS[n - 1]);
+    const first = String(l.name || '').trim().split(/\s+/)[0] || 'there';
+    const me = String((S.user && S.user.display) || (S.user && S.user.name) || '').trim().split(/\s+/)[0];
+    return tpl.replace(/\{first\}/g, first).replace(/\{service\}/g, leadService(l)).replace(/\{me\}/g, me);
+  }
+  const nextMsg = (l) => Math.min(4, (Number(l.msgs) || 0) + 1);
+  // Opens the phone's share list (pick Google Voice); then it's written in the lead's history and the next follow-up is set.
+  // Where there is no share list (a computer), the message is copied and Google Voice opens.
+  async function sendLeadMessage(l, n) {
+    const text = leadMessage(l, n);
+    let shared = false;
     if (navigator.share) {
-      try { await navigator.share({ text }); return; }
+      try { await navigator.share({ text }); shared = true; }
       catch (e) { if (e && e.name === 'AbortError') return; }
     }
-    let copied = false;
-    try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { /* not allowed */ }
-    if (copied) { toast('Message copied — paste it in Google Voice to ' + (l.phone || l.name)); window.open('https://voice.google.com/u/0/messages', '_blank', 'noopener'); }
-    else openModal('Message for ' + l.name, '<p class="muted small" style="margin:0 0 8px">Copy this into Google Voice' + (l.phone ? ' to <b>' + esc(l.phone) + '</b>' : '') + ':</p><textarea rows="6" readonly style="width:100%">' + esc(text) + '</textarea>');
+    if (!shared) {
+      let copied = false;
+      try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { /* not allowed */ }
+      if (copied) { toast('Message copied — paste it in Google Voice to ' + (l.phone || l.name)); window.open('https://voice.google.com/u/0/messages', '_blank', 'noopener'); }
+      else openModal('Message for ' + l.name, '<p class="muted small" style="margin:0 0 8px">Copy this into Google Voice' + (l.phone ? ' to <b>' + esc(l.phone) + '</b>' : '') + ':</p><textarea rows="6" readonly style="width:100%">' + esc(text) + '</textarea>');
+    }
+    const gap = leadGaps()[n - 1];
+    try {
+      await saveLead(l, { stage: l.status === 'new' ? 'contacted' : l.status === 'contacted' && n > 1 ? 'waiting' : l.status, msgs: Math.max(Number(l.msgs) || 0, n),
+        followUp: ymdPlus(gap), contact: true, log: { kind: 'message', text: 'Sent message ' + n + ' — “' + text.split('\n')[0].slice(0, 80) + (text.indexOf('\n') > 0 || text.length > 80 ? '…' : '') + '”' } });
+      if (location.hash === '#/leads') renderLeads();
+    } catch (err) { toast('The message went, but it wasn’t written in the lead’s history: ' + err.message, { bad: true }); }
   }
   function leadNotes(l) {
     return ['Lead from ' + l.from + ' (' + leadWhen(l.at) + ')' + (l.zip ? ' · Zip ' + l.zip : '')].concat((l.details || []).filter((x) => !/^Ad$/.test(x[0])).map((x) => x[0] + ': ' + x[1])).join('\n');
@@ -3765,57 +3803,220 @@
   function renderLeads() {
     const st = S.leads;
     const all = (st && st.leads) || [];
-    const fresh = all.filter((l) => l.status === 'new');
-    const known = fresh.filter((l) => leadMatch(l)), open = fresh.filter((l) => !leadMatch(l));
-    const done = all.filter((l) => l.status !== 'new').slice(0, 30);
+    const filt = S.leadFilter || 'all';
+    const mineOk = (l) => filt === 'all' || (filt === 'mine' ? l.owner === S.user.id : !l.owner);
+    const openAll = all.filter((l) => leadOpen(l) && mineOk(l));
+    const known = openAll.filter((l) => leadMatch(l));
+    const rest = openAll.filter((l) => !leadMatch(l));
+    const due = rest.filter(leadDue).sort((a, b) => (a.followUp < b.followUp ? -1 : 1));
+    const fresh = rest.filter((l) => !leadDue(l) && l.status === 'new');
+    const waiting = rest.filter((l) => !leadDue(l) && l.status !== 'new').sort((a, b) => ((a.followUp || '9') < (b.followUp || '9') ? -1 : 1));
+    const done = all.filter((l) => !leadOpen(l) && mineOk(l)).slice(0, 40);
+    const today = todayStr();
+    const ageTxt = (iso) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; };
+    const fuTxt = (d) => d < today ? 'overdue since ' + new Date(d + 'T12:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : d === today ? 'today' : new Date(d + 'T12:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    const histHtml = (l) => (l.log || []).length ? '<details class="lead-hist"><summary>History (' + l.log.length + ')</summary>' + l.log.slice().reverse().map((e) =>
+      '<div class="lead-hist-row"><span class="muted small">' + esc(leadWhen(e.at)) + (whoName(e.by) ? ' · ' + esc(whoName(e.by)) : '') + '</span><div>' + esc(e.text) + '</div></div>').join('') + '</details>' : '';
+    const statusLine = (l) => {
+      if (l.status === 'new') { const mins = (Date.now() - new Date(l.at).getTime()) / 60000; return '<div class="lead-status' + (mins > 60 ? ' late' : '') + '">Came in ' + esc(ageTxt(l.at)) + ' ago · not contacted yet</div>'; }
+      const quick = l.firstContactAt ? Math.max(0, Math.round((new Date(l.firstContactAt) - new Date(l.at)) / 60000)) : null;
+      const quickTxt = quick == null ? '' : quick < 60 ? quick + ' min' : quick < 1440 ? Math.round(quick / 60) + ' h' : Math.round(quick / 1440) + ' days';
+      return '<div class="lead-status' + (leadDue(l) ? ' late' : '') + '">' + esc(LEAD_STAGE[l.status] || l.status) +
+        (l.msgs ? ' · ' + esc(String(l.msgs)) + ' of 4 messages sent' : '') + (quickTxt ? ' · answered in ' + esc(quickTxt) : '') +
+        (l.followUp ? ' · <b>follow up ' + esc(fuTxt(l.followUp)) + '</b>' : '') + '</div>';
+    };
     const tel = (p) => String(p || '').replace(/[^\d+]/g, '');
     const chip = (l) => '<span class="lead-src ' + (/Instagram/.test(l.from) ? 'ig' : /Facebook/.test(l.from) ? 'fb' : /Google/.test(l.from) ? 'gg' : 'web') + '">' + esc(l.from) + '</span>';
     const card = (l) => {
       const m = leadMatch(l);
-      return '<div class="card lead" data-lead="' + esc(l.id) + '">' +
-        '<div class="row lead-top"><b class="lead-name">' + esc(l.name) + '</b>' + chip(l) + '<span class="spacer"></span><span class="muted small">' + esc(leadWhen(l.at)) + '</span></div>' +
+      const n = nextMsg(l), all4 = (Number(l.msgs) || 0) >= 4;
+      const last = (l.log || []).filter((e) => e.kind !== 'created').slice(-1)[0];
+      return '<div class="card lead' + (leadDue(l) ? ' due' : '') + '" data-lead="' + esc(l.id) + '">' +
+        '<div class="row lead-top"><b class="lead-name">' + esc(l.name) + '</b>' + chip(l) + (l.owner ? '<span class="lead-owner">' + esc(whoName(l.owner)) + '</span>' : '') +
+          '<span class="spacer"></span><span class="muted small">' + esc(leadWhen(l.at)) + '</span></div>' +
+        statusLine(l) +
         '<div class="lead-contact">' + (l.phone ? '<a href="tel:' + esc(tel(l.phone)) + '">' + esc(l.phone) + '</a>' : '') + (l.email ? '<a href="mailto:' + esc(l.email) + '">' + esc(l.email) + '</a>' : '') +
           (l.zip ? '<span>Zip ' + esc(l.zip) + '</span>' : '') + '</div>' +
         ((l.details || []).length ? '<div class="lead-det">' + l.details.map((x) => '<div><span class="muted">' + esc(x[0]) + ':</span> ' + esc(x[1]) + '</div>').join('') + '</div>' : '') +
+        (last ? '<div class="lead-last"><span class="muted small">Last: ' + esc(leadWhen(last.at)) + (whoName(last.by) ? ' · ' + esc(whoName(last.by)) : '') + '</span> ' + esc(last.text) + '</div>' : '') +
+        histHtml(l) +
         (m ? '<div class="lead-known">Already in the CRM: <a href="#/c/' + esc(m.id) + '">' + esc(m.name) + ' →</a></div>' : '') +
+        (all4 && leadDue(l) && !m ? '<div class="lead-known">All 4 messages sent and no answer yet. Mark it lost, or set another follow-up.</div>' : '') +
         '<div class="row lead-btns">' +
-          '<button type="button" class="btn navy" data-lmsg="' + esc(l.id) + '">💬 Contact customer</button>' +
+          '<button type="button" class="btn navy" data-lmsg="' + esc(l.id) + '">💬 ' + (all4 ? 'Contact customer' : 'Send message ' + n) + '</button>' +
+          '<button type="button" class="btn" data-lpick="' + esc(l.id) + '" aria-label="Choose another message">Other message</button>' +
+          '<button type="button" class="btn" data-llog="' + esc(l.id) + '">📝 Note / follow-up</button>' +
           (l.link ? '<a class="btn link" href="' + esc(l.link) + '" target="_blank" rel="noopener">Facebook inbox</a>' : '') +
           '<span class="spacer"></span>' +
           (m ? '<button type="button" class="btn primary" data-ldone="' + esc(l.id) + '">Done — already in the CRM</button>'
-            : '<button type="button" class="btn link" data-lno="' + esc(l.id) + '">Not interested</button><button type="button" class="btn primary" data-ladd="' + esc(l.id) + '">Add to CRM</button>') +
+            : '<button type="button" class="btn link" data-llost="' + esc(l.id) + '">Lost</button><button type="button" class="btn primary" data-ladd="' + esc(l.id) + '">Add to CRM</button>') +
         '</div></div>';
     };
+    const sec = (title, list, cls, empty) => list.length || empty ? '<h2 class="lead-sec' + (cls ? ' ' + cls : '') + '">' + title + ' <span class="muted small">(' + list.length + ')</span></h2>' +
+      (list.length ? list.map(card).join('') : '<div class="card muted small">' + empty + '</div>') : '';
     const errs = st ? [st.sheetError, st.mailError].filter(Boolean) : [];
-    const html = '<div class="row" style="margin:6px 0 4px"><h1 style="margin:0">New leads</h1><span class="spacer"></span><button type="button" class="btn" id="lrefresh">↻ Check now</button></div>' +
-      '<p class="muted small" style="margin:0 0 14px">From the Facebook/Instagram lead form Sheet and the website form emails, last 30 days. Nothing goes into the CRM until you tap <b>Add to CRM</b>.</p>' +
+    const pills = [['all', 'All'], ['mine', 'Mine'], ['none', 'Not assigned']].map(([k, t]) => '<button type="button" class="pill' + (filt === k ? ' on' : '') + '" data-lf="' + k + '">' + t + '</button>').join('');
+    const html = '<div class="row lead-head"><h1 style="margin:0">Leads</h1><span class="spacer"></span>' +
+        '<button type="button" class="btn primary" id="lnew">+ Lead</button><a class="btn" href="#/leads/results">Results</a><button type="button" class="btn" id="lrefresh">↻ Check now</button></div>' +
+      '<p class="muted small" style="margin:4px 0 10px">Facebook/Instagram lead forms, website form emails and leads you add, last 60 days. Nothing goes into the CRM until you tap <b>Add to CRM</b>.</p>' +
+      '<div class="pills" style="margin:0 0 6px">' + pills + '</div>' +
       errs.map((e) => '<div class="warn-box">' + esc(e) + '</div>').join('') +
       (!st ? '<div class="muted" id="lloading">Looking for new leads…</div>'
-        : (open.length ? open.map(card).join('') : '<div class="card muted">No new leads right now.' + (st.at ? ' <span class="small">Checked ' + esc(leadWhen(st.at)) + '.</span>' : '') + '</div>') +
-          (known.length ? '<h2 style="margin:22px 0 8px">Already in the CRM <span class="muted small">(' + known.length + ')</span></h2>' + known.map(card).join('') : '') +
-          (done.length ? '<details class="lead-done"><summary>Handled (' + done.length + ')</summary>' + done.map((l) => '<div class="row lead-done-row"><span><b>' + esc(l.name) + '</b> ' + chip(l) + ' <span class="muted small">' + esc(leadWhen(l.at)) + ' · ' +
-              (l.status === 'added' ? 'added to the CRM' : 'not interested') + '</span></span><span class="spacer"></span>' +
-              (l.status === 'added' && l.customerId && custById(l.customerId) ? '<a class="btn small" href="#/c/' + esc(l.customerId) + '">Open</a>' : '') +
-              '<button type="button" class="btn small link" data-lback="' + esc(l.id) + '">Back to new</button></div>').join('') + '</details>' : ''));
+        : sec('Follow up today', due, 'red') +
+          sec('New — not contacted yet', fresh, '', due.length || waiting.length ? '' : 'No new leads right now.' + (st.at ? ' Checked ' + leadWhen(st.at) + '.' : '')) +
+          sec('Waiting for a reply', waiting) +
+          sec('Already in the CRM', known) +
+          (done.length ? '<details class="lead-done"><summary>Booked and lost (' + done.length + ')</summary>' + done.map((l) => '<div class="row lead-done-row"><span><b>' + esc(l.name) + '</b> ' + chip(l) + ' <span class="muted small">' + esc(leadWhen(l.at)) + ' · ' +
+              (l.status === 'booked' ? 'booked' : 'lost' + (l.lostReason ? ': ' + esc(l.lostReason) : '')) + '</span></span><span class="spacer"></span>' +
+              (l.status === 'booked' && l.customerId && custById(l.customerId) ? '<a class="btn small" href="#/c/' + esc(l.customerId) + '">Open</a>' : '') +
+              '<button type="button" class="btn small link" data-lback="' + esc(l.id) + '">Back to open</button></div>').join('') + '</details>' : ''));
     app.innerHTML = shell('leads', html);
     bindShell();
     const byId = (id) => all.find((x) => x.id === id);
+    const again = () => { if (location.hash === '#/leads') renderLeads(); };
+    $$('[data-lf]').forEach((b) => { b.onclick = () => { S.leadFilter = b.dataset.lf; renderLeads(); }; });
     $('#lrefresh').onclick = async (e) => {
       const b = e.currentTarget; b.disabled = true; b.textContent = 'Checking…';
-      try { await loadLeads(true); if (location.hash === '#/leads') renderLeads(); } catch (err) { b.disabled = false; b.textContent = '↻ Check now'; toast(err.message, { bad: true }); }
+      try { await loadLeads(true); again(); } catch (err) { b.disabled = false; b.textContent = '↻ Check now'; toast(err.message, { bad: true }); }
     };
-    $$('[data-lmsg]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.lmsg); if (l) contactLead(l); }; });
+    $('#lnew').onclick = () => openNewLead(again);
+    $$('[data-lmsg]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.lmsg); if (!l) return; if ((Number(l.msgs) || 0) >= 4) pickLeadMessage(l); else sendLeadMessage(l, nextMsg(l)); }; });
+    $$('[data-lpick]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.lpick); if (l) pickLeadMessage(l); }; });
+    $$('[data-llog]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.llog); if (l) openLeadLog(l, again); }; });
+    $$('[data-llost]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.llost); if (l) openLeadLost(l, again); }; });
     $$('[data-ladd]').forEach((b) => { b.onclick = () => { const l = byId(b.dataset.ladd); if (!l) return; S.leadPrefill = l; location.hash = '#/new'; }; });
-    const act = (sel, status, msg, withCust) => $$('[' + sel + ']').forEach((b) => { b.onclick = async () => {
+    const act = (sel, stage, msg, withCust) => $$('[' + sel + ']').forEach((b) => { b.onclick = async () => {
       const l = byId(b.getAttribute(sel)); if (!l) return;
       b.disabled = true;
-      try { await markLead(l, status, withCust ? (leadMatch(l) || {}).id : ''); toast(msg); renderLeads(); }
+      try { await markLead(l, stage, withCust ? (leadMatch(l) || {}).id : ''); toast(msg); again(); }
       catch (err) { b.disabled = false; toast(err.message, { bad: true }); }
     }; });
-    act('data-lno', 'dismissed', 'Moved to Handled (not interested)');
-    act('data-ldone', 'added', 'Moved to Handled', true);
-    act('data-lback', 'new', 'Back in the new leads');
+    act('data-ldone', 'booked', 'Moved to Booked', true);
+    act('data-lback', 'contacted', 'Back in the open leads');
     if (!st || Date.now() - (S.leadsAt || 0) > 60000) loadLeads().then(() => { if (location.hash === '#/leads' && !isEditing()) renderLeads(); }).catch((err) => { const el = $('#lloading'); if (el) el.textContent = 'Could not check for leads: ' + err.message; });
+  }
+
+  // Pick one of the 4 messages (preview of each).
+  function pickLeadMessage(l) {
+    const m = openModal('Message to ' + l.name, '<div class="lead-pick">' + [1, 2, 3, 4].map((n) =>
+      '<button type="button" class="lead-pick-b' + (n === nextMsg(l) ? ' next' : '') + '" data-pm="' + n + '"><b>Message ' + n + (n <= (Number(l.msgs) || 0) ? ' · sent' : n === nextMsg(l) ? ' · next' : '') + '</b><span>' + esc(leadMessage(l, n)).replace(/\n/g, '<br>') + '</span></button>').join('') + '</div>');
+    $$('[data-pm]', m).forEach((b) => { b.onclick = () => { closeModal(); sendLeadMessage(l, Number(b.dataset.pm)); }; });
+  }
+
+  // Note / call log + stage + next follow-up + who handles it.
+  const LOG_KINDS = [['called', 'Called – no answer'], ['voicemail', 'Left voicemail'], ['talked', 'Talked'], ['texted', 'Texted'], ['emailed', 'Emailed'], ['note', 'Just a note']];
+  function followChips(cur) {
+    return '<div class="chips" id="fu-chips">' + [['', 'None'], [ymdPlus(0), 'Today'], [ymdPlus(1), 'Tomorrow'], [ymdPlus(3), 'In 3 days'], [ymdPlus(7), 'Next week']].map(([v, t]) =>
+      '<button type="button" class="chip' + ((cur || '') === v ? ' on' : '') + '" data-fu="' + v + '">' + t + '</button>').join('') +
+      '<input type="date" id="fu-date" value="' + esc(cur || '') + '" aria-label="Follow-up date"></div>';
+  }
+  function bindFollowChips(m) {
+    const d = $('#fu-date', m);
+    $$('[data-fu]', m).forEach((b) => { b.onclick = () => { d.value = b.dataset.fu; $$('[data-fu]', m).forEach((x) => x.classList.toggle('on', x === b)); }; });
+    d.onchange = () => $$('[data-fu]', m).forEach((x) => x.classList.toggle('on', x.dataset.fu === d.value));
+    return () => d.value;
+  }
+  function openLeadLog(l, done) {
+    const m = openModal('Note / follow-up · ' + l.name, '<form id="llform">' +
+      '<div class="f"><span>What happened</span><div class="chips">' + LOG_KINDS.map(([k, t]) => '<button type="button" class="chip" data-lk="' + k + '">' + t + '</button>').join('') + '</div></div>' +
+      '<label class="f" style="margin-top:10px">Note<textarea name="note" rows="3" placeholder="e.g. Wants a quote for the garage attic too. Call after 5 PM."></textarea></label>' +
+      '<div class="grid g2" style="margin-top:10px"><label class="f">Stage<select name="stage">' + ['new', 'contacted', 'waiting'].map((k) => '<option value="' + k + '"' + (l.status === k ? ' selected' : '') + '>' + LEAD_STAGE[k] + '</option>').join('') + '</select></label>' +
+        '<label class="f">Handled by<select name="owner"><option value="">— not assigned</option>' + (S.users || []).map((u) => '<option value="' + esc(u.id) + '"' + (l.owner === u.id ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select></label></div>' +
+      '<div class="f" style="margin-top:10px"><span>Next follow-up</span>' + followChips(l.followUp) + '</div>' +
+      '<p class="err" id="llerr"></p><div class="row"><button class="btn primary">Save</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#llform', m);
+    let kind = '';
+    $$('[data-lk]', m).forEach((b) => { b.onclick = () => {
+      kind = kind === b.dataset.lk ? '' : b.dataset.lk;
+      $$('[data-lk]', m).forEach((x) => x.classList.toggle('on', x.dataset.lk === kind));
+      if (kind && kind !== 'note' && f.stage.value === 'new') f.stage.value = 'contacted';
+    }; });
+    const fu = bindFollowChips(m);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const note = f.note.value.trim();
+      const label = (LOG_KINDS.find((x) => x[0] === kind) || [])[1] || '';
+      const change = { stage: f.stage.value, owner: f.owner.value, followUp: fu() || '' };
+      if (kind || note) change.log = { kind: kind || 'note', text: (kind && kind !== 'note' ? label : '') + (kind && kind !== 'note' && note ? ' — ' : '') + note };
+      if (kind && kind !== 'note') change.contact = true;
+      const b = f.querySelector('button.primary'); b.disabled = true; b.textContent = 'Saving…';
+      try { await saveLead(l, change); closeModal(); toast('Saved'); done(); }
+      catch (err) { b.disabled = false; b.textContent = 'Save'; $('#llerr', m).textContent = err.message; }
+    };
+  }
+  function openLeadLost(l, done) {
+    const m = openModal('Lost · ' + l.name, '<form id="lostform"><div class="f"><span>Why</span><div class="chips">' + LOST_REASONS.map((r) => '<button type="button" class="chip" data-lr="' + esc(r) + '">' + esc(r) + '</button>').join('') + '</div></div>' +
+      '<label class="f" style="margin-top:10px">Note (optional)<textarea name="note" rows="2"></textarea></label>' +
+      '<div class="row" style="margin-top:12px"><button class="btn primary">Mark lost</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#lostform', m);
+    let why = '';
+    $$('[data-lr]', m).forEach((b) => { b.onclick = () => { why = b.dataset.lr; $$('[data-lr]', m).forEach((x) => x.classList.toggle('on', x === b)); }; });
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const note = f.note.value.trim();
+      const reason = why || (note ? 'Other' : 'No reason given');
+      try { await saveLead(l, { stage: 'lost', lostReason: reason, followUp: '', log: { kind: 'stage', text: 'Marked lost: ' + reason + (note ? ' — ' + note : '') } }); closeModal(); toast('Moved to Booked and lost'); done(); }
+      catch (err) { toast(err.message, { bad: true }); }
+    };
+  }
+  // A lead you type in: a phone call, a referral…
+  function openNewLead(done) {
+    const m = openModal('New lead', '<form id="nlform"><div class="grid g2">' +
+      '<label class="f span2">Name *<input name="name" required autocomplete="off"></label>' +
+      '<label class="f">Phone<input name="phone" type="tel" autocomplete="off"></label><label class="f">Email<input name="email" type="email" autocomplete="off"></label>' +
+      '<label class="f">Zip<input name="zip" inputmode="numeric" maxlength="10" autocomplete="off"></label>' +
+      '<label class="f">Came from<select name="source">' + LEAD_SOURCES.map((s) => '<option>' + esc(s) + '</option>').join('') + '</select></label>' +
+      '<label class="f span2">What they want / note<textarea name="note" rows="3"></textarea></label>' +
+      '<label class="f">Handled by<select name="owner"><option value="">— not assigned</option>' + (S.users || []).map((u) => '<option value="' + esc(u.id) + '"' + (u.id === S.user.id ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select></label></div>' +
+      '<p class="err" id="nlerr"></p><div class="row" style="margin-top:8px"><button class="btn primary">Add lead</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#nlform', m);
+    f.name.focus();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (!f.name.value.trim()) { $('#nlerr', m).textContent = 'Add a name.'; return; }
+      const b = f.querySelector('button.primary'); b.disabled = true; b.textContent = 'Adding…';
+      try {
+        await api('leadCreate', { lead: { name: f.name.value, phone: prettyPhone(f.phone.value), email: f.email.value.trim(), zip: f.zip.value.trim(), source: f.source.value, note: f.note.value, owner: f.owner.value } });
+        await loadLeads(); closeModal(); toast('Lead added'); done();
+      } catch (err) { b.disabled = false; b.textContent = 'Add lead'; $('#nlerr', m).textContent = err.message; }
+    };
+  }
+
+  // Results: leads by source and by ad → contacted → booked → signed, and the money.
+  function renderLeadResults() {
+    const all = allLeads();
+    const days = S.leadDays || 30;
+    const since = Date.now() - days * 86400000;
+    const list = all.filter((l) => new Date(l.at).getTime() >= since);
+    const SIGNED = ['signed', 'scheduled', 'completed', 'paid'];
+    const custOf = (l) => l.customerId || (l.status === 'booked' ? ((leadMatch(l) || {}).id || '') : '');
+    const jobsOf = (cid) => cid ? S.jobs.filter((j) => j.customerId === cid) : [];
+    const row = (name, ls) => {
+      const contacted = ls.filter((l) => l.status !== 'new' || l.firstContactAt).length;
+      const booked = ls.filter((l) => l.status === 'booked').length;
+      const signedJobs = [].concat.apply([], ls.filter((l) => l.status === 'booked').map((l) => jobsOf(custOf(l)).filter((j) => SIGNED.indexOf(j.stage) >= 0)));
+      const signedCust = new Set(signedJobs.map((j) => j.customerId)).size;
+      const amt = signedJobs.reduce((a, j) => a + (moneyNum(j.price) || 0), 0);
+      const lost = ls.filter((l) => l.status === 'lost').length;
+      const pct = (n) => ls.length ? ' <span class="muted small">' + Math.round(n * 100 / ls.length) + '%</span>' : '';
+      return '<tr><td>' + esc(name) + '</td><td>' + ls.length + '</td><td>' + contacted + pct(contacted) + '</td><td>' + booked + pct(booked) + '</td><td>' + signedCust + pct(signedCust) + '</td><td>' + (amt ? esc(money(amt)) : '—') + '</td><td>' + lost + '</td></tr>';
+    };
+    const group = (keyFn) => { const g = {}; list.forEach((l) => { const k = keyFn(l); if (k) (g[k] = g[k] || []).push(l); }); return Object.keys(g).sort((a, b) => g[b].length - g[a].length).map((k) => row(k, g[k])).join(''); };
+    const head = '<tr><th></th><th>Leads</th><th>Contacted</th><th>Booked</th><th>Signed</th><th>Signed $</th><th>Lost</th></tr>';
+    const answered = list.filter((l) => l.firstContactAt).map((l) => (new Date(l.firstContactAt) - new Date(l.at)) / 60000).filter((x) => x >= 0).sort((a, b) => a - b);
+    const median = answered.length ? answered[Math.floor(answered.length / 2)] : null;
+    const reasons = {}; list.filter((l) => l.status === 'lost').forEach((l) => { const r = l.lostReason || 'No reason given'; reasons[r] = (reasons[r] || 0) + 1; });
+    const html = '<a class="back" href="#/leads">← Leads</a><div class="row" style="margin:10px 0 4px"><h1 style="margin:0">Lead results</h1><span class="spacer"></span>' +
+      '<div class="pills">' + [[7, '7 days'], [30, '30 days'], [60, '60 days']].map(([d, t]) => '<button type="button" class="pill' + (days === d ? ' on' : '') + '" data-ld="' + d + '">' + t + '</button>').join('') + '</div></div>' +
+      '<p class="muted small" style="margin:0 0 14px">' + list.length + ' leads came in the last ' + days + ' days.' + (median != null ? ' Half of them were answered within <b>' + (median < 60 ? Math.round(median) + ' min' : median < 1440 ? Math.round(median / 60) + ' h' : Math.round(median / 1440) + ' days') + '</b>.' : '') +
+        ' “Signed” = the customer has a signed, scheduled, completed or paid job; “Signed $” is those jobs’ prices.</p>' +
+      '<div class="card" style="overflow-x:auto"><h2 style="margin:0 0 8px">By source</h2><table class="lead-table">' + head + (group((l) => l.source || l.from) || '<tr><td colspan="7" class="muted">No leads in this period.</td></tr>') + (list.length ? row('All', list).replace('<tr>', '<tr class="tot">') : '') + '</table></div>' +
+      '<div class="card" style="overflow-x:auto;margin-top:14px"><h2 style="margin:0 0 8px">By Facebook / Instagram ad</h2><table class="lead-table">' + head + (group((l) => ((l.details || []).find((x) => x[0] === 'Ad') || [])[1]) || '<tr><td colspan="7" class="muted">No ad leads in this period.</td></tr>') + '</table></div>' +
+      (Object.keys(reasons).length ? '<div class="card" style="margin-top:14px"><h2 style="margin:0 0 8px">Why leads were lost</h2>' + Object.keys(reasons).sort((a, b) => reasons[b] - reasons[a]).map((r) => '<div class="row"><span>' + esc(r) + '</span><span class="spacer"></span><b>' + reasons[r] + '</b></div>').join('') + '</div>' : '');
+    app.innerHTML = shell('leads', html);
+    bindShell();
+    $$('[data-ld]').forEach((b) => { b.onclick = () => { S.leadDays = Number(b.dataset.ld); renderLeadResults(); }; });
+    if (!S.leads || Date.now() - (S.leadsAt || 0) > 60000) loadLeads().then(() => { if (location.hash === '#/leads/results') renderLeadResults(); }).catch(() => {});
   }
 
   function render() {
@@ -3829,7 +4030,7 @@
     S.inspecting = false;
     if (p[0] !== 'new') S.leadPrefill = null; // a lead fills the New customer form only right after "Add to CRM"
     if (p[0] === 'new') return renderCustomerForm('');
-    if (p[0] === 'leads') return renderLeads();
+    if (p[0] === 'leads') return p[1] === 'results' ? renderLeadResults() : renderLeads();
     if (p[0] === 'c' && p[1]) {
       if (p[2] === 'edit') return renderCustomerForm(p[1]);
       if (p[2] === 'j' && p[4] === 'proposal') return renderProposal(p[1], p[3]);

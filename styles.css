@@ -645,3 +645,33 @@ button.ip-cam { border: 0; border-left: 1px solid #e3e8ec; background: transpare
   .nav { gap: 0; padding-left: calc(4px + var(--sal)); padding-right: calc(4px + var(--sar)); }
   .nav a { padding: 10px 1px; font-size: 11.5px; letter-spacing: -0.2px; }
 }
+
+/* 2.4.0 — lead management */
+.lead-head { margin: 6px 0 0; gap: 8px; flex-wrap: wrap; }
+.lead-sec { margin: 20px 0 8px; }
+.lead-sec.red { color: #b3261e; }
+.lead.due { border-left: 4px solid #e5484d; }
+.lead-owner { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 10px; background: var(--navy); color: #fff; }
+.lead-status { margin-top: 6px; font-size: 13px; color: #33505f; }
+.lead-status.late { color: #b3261e; font-weight: 600; }
+.lead-last { margin-top: 8px; font-size: 14px; padding: 6px 10px; border-radius: 8px; background: #f3f6f8; overflow-wrap: anywhere; }
+.lead-hist { margin-top: 6px; font-size: 14px; }
+.lead-hist summary { cursor: pointer; color: var(--navy); font-weight: 600; padding: 4px 0; }
+.lead-hist-row { padding: 6px 0; border-top: 1px solid #e5eaee; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; align-items: center; }
+button.chip { min-height: 40px; padding: 8px 14px; font-size: 14px; border: 1.5px solid var(--line-strong, #cfd8de); background: #fff; border-radius: 20px; cursor: pointer; }
+button.chip.on { background: var(--navy); border-color: var(--navy); color: #fff; }
+.chips input[type=date] { height: 40px; width: auto; }
+.lead-pick { display: flex; flex-direction: column; gap: 10px; }
+.lead-pick-b { text-align: left; border: 1.5px solid var(--line-strong, #cfd8de); background: #fff; border-radius: 12px; padding: 12px 14px; font-size: 14px; line-height: 1.45; cursor: pointer; display: flex; flex-direction: column; gap: 4px; color: inherit; }
+.lead-pick-b.next { border-color: var(--green); background: var(--green-soft); }
+.lead-pick-b b { color: var(--navy); }
+.lead-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.lead-table th, .lead-table td { text-align: left; padding: 8px 10px 8px 0; border-top: 1px solid #e5eaee; white-space: nowrap; }
+.lead-table th { color: #5b7280; font-weight: 600; border-top: 0; }
+.lead-table tr.tot td { font-weight: 700; border-top: 2px solid var(--navy); }
+@media (max-width: 560px) {
+  .lead-table { font-size: 12.5px; }
+  .lead-table th, .lead-table td { padding: 7px 6px 7px 0; }
+  .lead-table td .small { display: block; font-size: 11px; }
+}
