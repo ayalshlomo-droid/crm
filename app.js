@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.2.0';
+  const APP_VERSION = '2.2.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2982,10 +2982,10 @@
       rec: 'New insulation: we install new blown-in cellulose insulation to {r}, which also helps block air movement.' },
     { id: 'batt', icon: 'layers', name: 'Install batt fiberglass', line: 'Insulation rolls fitted between the framing.', opts: [{ k: 'r', label: 'R-value', c: ['R-15', 'R-22'].concat(INSP_R) }], scope: 'Install fiberglass batt insulation to {r}{size}.',
       rec: 'New insulation: we install fiberglass batt insulation to {r}.' },
-    { id: 'duct', icon: 'pipe', name: 'Duct replacing or fixing', line: 'Leaky or damaged ducts waste the air you pay to cool and heat.', opts: [{ k: 'act', label: 'Work', c: ['Replace', 'Repair'] }], scope: '{act} and seal damaged ductwork.',
-      rec: 'Ducts: we {act} and seal the damaged ductwork, so the air you pay for reaches your rooms.' },
-    { id: 'dclean', icon: 'pipe', name: 'Duct cleaning', line: 'Removes dust and debris from the air you breathe.', scope: 'Clean the HVAC duct system.',
-      rec: 'Duct cleaning: we clean the duct system, so cleaner air comes out of your vents.' },
+    { id: 'duct', icon: 'pipe', name: 'Duct replacing or fixing', line: 'Leaky or damaged ducts waste the air you pay to cool and heat.', opts: [{ k: 'act', label: 'Work', c: ['Replace', 'Repair'] }, { k: 'n', label: 'How many ducts', num: true }], scope: '{act} and seal {ducts}.',
+      rec: 'Ducts: we {act} and seal {ducts}, so the air you pay for reaches your rooms.' },
+    { id: 'dclean', icon: 'pipe', name: 'Duct cleaning', line: 'Removes dust and debris from the air you breathe.', opts: [{ k: 'n', label: 'How many ducts', num: true }], scope: 'Clean the HVAC duct system{ductcount}.',
+      rec: 'Duct cleaning: we clean the duct system{ductcount}, so cleaner air comes out of your vents.' },
     { id: 'solar', icon: 'sun', name: 'Solar fan install', line: 'Pulls hot air out of the attic using free solar power.', opts: [{ k: 'qty', label: 'How many', c: ['1', '2', '3', '4'] }], scope: 'Install {qty} solar-powered attic fan(s).',
       rec: 'Solar attic fans: we install {qty} solar-powered fan(s) that pull hot air out of the attic using free power from the sun.' },
   ];
@@ -3094,7 +3094,7 @@
       const types = [].concat(s.type || []).filter(Boolean).map((x) => x.toLowerCase());
       return String(t || '').replace(/\{animal\}/g, animals ? ' (' + animals + ')' : '').replace(/\{size\}/g, '')
         .replace(/\{type\}/g, (m, i, all) => (/\{type\}insulation/.test(all) ? (types.length ? list(types) + ' ' : '') : (list(types) || 'fiberglass').replace(/^blown /, '')))
-        .replace(/\{r\}/g, s.r || 'R-49').replace(/\{qty\}/g, s.qty || '1').replace(/\{act\}/g, (s.act || 'Repair').toLowerCase());
+        .replace(/\{r\}/g, s.r || 'R-49').replace(/\{qty\}/g, s.qty || '1').replace(/\{act\}/g, (s.act || 'Repair').toLowerCase()).replace(/\{ducts\}/g, ductsText(s.n)).replace(/\{ductcount\}/g, ductCount(s.n));
     };
     const fs = L.findings.filter((x) => found[x.id]);
     const ns = L.notes.filter((x) => noted[x.id]);
@@ -3218,6 +3218,10 @@
   }
   const saveDraft = (d) => { try { localStorage.setItem(draftKey(d.jobId), JSON.stringify(d)); } catch (e) { /* phone storage full */ } };
   const numOf = (v) => Number(String(v == null ? '' : v).replace(/[^0-9.]/g, '')) || 0;
+  // {ducts}: "6 damaged ducts", "1 damaged duct", or "damaged ductwork" when no number was typed.
+  const ductsText = (n) => { n = Math.round(numOf(n)); return n > 0 ? n + ' damaged duct' + (n === 1 ? '' : 's') : 'damaged ductwork'; };
+  // {ductcount}: " (8 ducts)" for duct cleaning, or nothing when no number was typed.
+  const ductCount = (n) => { n = Math.round(numOf(n)); return n > 0 ? ' (' + n + ' duct' + (n === 1 ? '' : 's') + ')' : ''; };
   function inspScopeText(d, services) {
     const size = numOf(d.sqft) ? ' (approx. ' + numOf(d.sqft).toLocaleString('en-US') + ' sq ft)' : '';
     const lines = [];
@@ -3233,7 +3237,7 @@
       const typeTxt = v.id === 'remove' ? (typeList ? typeList + ' ' : '') : (typeList || 'fiberglass').replace(/^blown /, '');
       tpl = String(tpl || v.name || '')
         .replace(/\{type\}/g, typeTxt).replace(/\{r\}/g, sel.r || 'R-49').replace(/\{size\}/g, size).replace(/\{qty\}/g, sel.qty || '1')
-        .replace(/\{act\}/g, sel.act || 'Repair').replace(/\{animal\}/g, animalList ? ' (' + animalList + ')' : '');
+        .replace(/\{act\}/g, sel.act || 'Repair').replace(/\{animal\}/g, animalList ? ' (' + animalList + ')' : '').replace(/\{ducts\}/g, ductsText(sel.n)).replace(/\{ductcount\}/g, ductCount(sel.n));
       lines.push(tpl);
     });
     return lines.map((t, i) => (i + 1) + '. ' + t).join('\n');
@@ -3322,7 +3326,9 @@
           return '<div class="ip-svc' + (on ? ' on' : '') + '">' +
             '<button type="button" class="ip-svc-main" data-svc="' + esc(v.id) + '" aria-pressed="' + on + '">' + picHtml(v, 64) +
               '<span class="ip-svc-txt"><b>' + esc(v.name) + '</b>' + (v.line ? '<span>' + esc(v.line) + '</span>' : '') + '</span><span class="ip-box big">' + (on ? CHECK_ICON : '') + '</span></button>' +
-            (on && v.opts ? '<div class="ip-opts">' + v.opts.map((o) => '<div class="ip-opt"><div class="ip-opt-l">' + esc(o.label) + '</div><div class="ip-chips">' +
+            (on && v.opts ? '<div class="ip-opts">' + v.opts.map((o) => o.num
+              ? '<div class="ip-opt"><label class="ip-opt-l" for="ipn-' + esc(v.id + '-' + o.k) + '">' + esc(o.label) + '</label><input class="ip-num" id="ipn-' + esc(v.id + '-' + o.k) + '" type="number" inputmode="numeric" min="1" max="999" step="1" placeholder="e.g. 6" data-num="' + esc(v.id + '|' + o.k) + '" value="' + esc(sel[o.k] || '') + '" autocomplete="off"></div>'
+              : '<div class="ip-opt"><div class="ip-opt-l">' + esc(o.label) + '</div><div class="ip-chips">' +
               o.c.map((ch) => { const cur = sel[o.k]; const picked = o.multi ? [].concat(cur || []).indexOf(ch) >= 0 : cur === ch;
                 return '<button type="button" class="ip-chip' + (picked ? ' on' : '') + '" aria-pressed="' + picked + '" data-opt="' + esc(v.id + '|' + o.k + '|' + ch + '|' + (o.multi ? 1 : 0)) + '">' + esc(ch) + '</button>'; }).join('') +
               '</div></div>').join('') + '</div>' : '') +
@@ -3411,6 +3417,8 @@
       });
     } else if (d.step === 2) {
       $('#ip-sqft').oninput = (e) => { d.sqft = e.target.value; saveDraft(d); };
+      // Number boxes (how many ducts): saved as you type, no re-draw so the keyboard stays open.
+      $$('[data-num]').forEach((inp) => { inp.oninput = () => { const [id, k] = inp.dataset.num.split('|'); const n = Math.round(numOf(inp.value)); d.sel[id] = d.sel[id] || {}; d.sel[id][k] = n > 0 ? String(Math.min(n, 999)) : ''; saveDraft(d); }; });
       $$('[data-svc]').forEach((b) => { b.onclick = () => set((x) => { x.on[b.dataset.svc] = !x.on[b.dataset.svc]; }); });
       $$('[data-opt]').forEach((b) => { b.onclick = () => set((x) => {
         const [id, k, ch, multi] = b.dataset.opt.split('|');
@@ -3631,7 +3639,7 @@
       const def = kind === 'svc' ? INSP_SERVICES.find((x) => x.id === v.id) : (kind === 'note' ? INSP_NOTES : INSP_FINDINGS).find((x) => x.id === v.id);
       const ta = (name, label, rows, hint) => '<label class="f" style="margin-top:10px">' + label + (hint ? ' <span class="hint">' + hint + '</span>' : '') + '<textarea name="' + name + '" rows="' + rows + '">' + esc(v[name] === '-' ? '' : v[name] || '') + '</textarea></label>';
       const tokens = def && def.opts ? '<p class="muted small" style="margin:6px 0 0">Keep the words in {curly brackets}: they fill in from your taps — ' +
-        esc(['{size} attic size'].concat(def.opts.map((o) => ({ type: '{type} insulation type', r: '{r} R-value', qty: '{qty} how many', act: '{act} Replace/Repair', animal: '{animal} animal', method: '' })[o.k]).filter(Boolean)).join(', ')) + '.</p>' : '';
+        esc(['{size} attic size'].concat(def.opts.map((o) => ({ type: '{type} insulation type', r: '{r} R-value', qty: '{qty} how many', act: '{act} Replace/Repair', animal: '{animal} animal', method: '', n: v.id === 'dclean' ? '{ductcount} how many ducts' : '{ducts} how many damaged ducts' })[o.k]).filter(Boolean)).join(', ')) + '.</p>' : '';
       const m = openModal(isNew ? 'Add a service' : 'Edit wording', '<form id="ipsform">' +
         (kind === 'svc' ? '<label class="f">Name<input name="name" value="' + esc(v.name) + '" required autocomplete="off"></label>' +
           '<label class="f" style="margin-top:10px">Customer line <span class="hint">shown on the card</span><textarea name="line" rows="2">' + esc(v.line) + '</textarea></label>' +

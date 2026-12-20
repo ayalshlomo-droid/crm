@@ -612,3 +612,6 @@ button.ip-cam { border: 0; border-left: 1px solid #e3e8ec; background: transpare
 .ip-extra textarea { width: 100%; font-size: 16px; }
 .pv-yours { flex-wrap: wrap; gap: 8px; }
 .pv-yours #pwrite { white-space: nowrap; }
+/* 2.2.1 — number box on a service (how many ducts) */
+.ip-num { width: 110px; font-size: 18px; padding: 10px 12px; border: 1.5px solid var(--line, #cfd8de); border-radius: 10px; margin-top: 4px; }
+.ip-opt label.ip-opt-l { display: block; }
