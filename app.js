@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.4.1';
+  const APP_VERSION = '2.4.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -4012,6 +4012,7 @@
       '<p class="muted small" style="margin:0 0 14px">' + list.length + ' leads came in the last ' + days + ' days.' + (median != null ? ' Half of them were answered within <b>' + (median < 60 ? Math.round(median) + ' min' : median < 1440 ? Math.round(median / 60) + ' h' : Math.round(median / 1440) + ' days') + '</b>.' : '') +
         ' “Signed” = the customer has a signed, scheduled, completed or paid job; “Signed $” is those jobs’ prices.</p>' +
       '<div class="card" style="overflow-x:auto"><h2 style="margin:0 0 8px">By source</h2><table class="lead-table">' + head + (group((l) => l.source || l.from) || '<tr><td colspan="7" class="muted">No leads in this period.</td></tr>') + (list.length ? row('All', list).replace('<tr>', '<tr class="tot">') : '') + '</table></div>' +
+      '<div class="card" style="overflow-x:auto;margin-top:14px"><h2 style="margin:0 0 8px">By promotion <span class="muted small">(the tab in the leads Sheet)</span></h2><table class="lead-table">' + head + (group((l) => l.tab) || '<tr><td colspan="7" class="muted">No Facebook / Instagram leads in this period.</td></tr>') + '</table></div>' +
       '<div class="card" style="overflow-x:auto;margin-top:14px"><h2 style="margin:0 0 8px">By Facebook / Instagram ad</h2><table class="lead-table">' + head + (group((l) => ((l.details || []).find((x) => x[0] === 'Ad') || [])[1]) || '<tr><td colspan="7" class="muted">No ad leads in this period.</td></tr>') + '</table></div>' +
       (Object.keys(reasons).length ? '<div class="card" style="margin-top:14px"><h2 style="margin:0 0 8px">Why leads were lost</h2>' + Object.keys(reasons).sort((a, b) => reasons[b] - reasons[a]).map((r) => '<div class="row"><span>' + esc(r) + '</span><span class="spacer"></span><b>' + reasons[r] + '</b></div>').join('') + '</div>' : '');
     app.innerHTML = shell('leads', html);
