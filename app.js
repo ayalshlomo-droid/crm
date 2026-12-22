@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.5.0';
+  const APP_VERSION = '2.5.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2204,7 +2204,7 @@
       (nAll ? '<label class="check" style="margin-top:12px"><input type="checkbox" name="plink"><span>Email the link to the photos too<br><span class="muted small">Every photo and video of this customer becomes visible on their photo page.</span></span></label>' : '') +
       '<p class="err" id="coerr"></p>' +
       '<div class="row"><button type="button" class="btn" id="coprev">Preview PDF</button><span class="spacer"></span>' +
-      '<button type="button" class="btn" id="conow">Sign now on this phone</button>' + (c.email ? '<button type="button" class="btn primary" id="comail">Email to ' + esc(c.email) + '</button>' : '') + '</div></form>';
+      '<button type="button" class="btn" id="conow">Sign now on this phone</button><button type="button" class="btn" id="colink">Copy link to text</button>' + (c.email ? '<button type="button" class="btn primary" id="comail">Email to ' + esc(c.email) + '</button>' : '') + '</div></form>';
     const m = openModal('Change order #' + no + ' · ' + c.name, html, { sticky: true });
     m.querySelector('.modal').classList.add('wide');
     const f = $('#coform', m);
@@ -2237,10 +2237,26 @@
         const list = coList(j).concat([{ id: ag.id, no, found: co.found, work: co.work, price: co.price, createdAt: new Date().toISOString(), by: S.user.id, signedAt: '', signedName: '' }]);
         const out = await api('saveJob', { job: { id: j.id, customerId: c.id, changeOrders: list }, quiet: true });
         Object.assign(j, out.job); saveCache();
-        noteLater(c.id, j.id, 'doc', 'Change order #' + no + ' (' + plusMoney(co.price) + ') sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : ' (signed on our phone)'));
+        noteLater(c.id, j.id, 'doc', 'Change order #' + no + ' (' + plusMoney(co.price) + ') sent to sign' + (mode === 'email' ? ' (emailed to ' + c.email + ')' : mode === 'link' ? ' (link copied to text)' : ' (signed on our phone)'));
         if (mode === 'email') {
           await api('sendChangeOrder', { customerId: c.id, jobId: j.id, coId: ag.id, to: [c.email], signLink: signLinkOf(ag.id), photosLink: await photoP });
           toast('Change order #' + no + ' emailed to ' + c.email);
+        }
+        if (mode === 'link') {
+          // Show the signing link with a ready message to paste into a text (copying needs a fresh tap).
+          const link = signLinkOf(ag.id);
+          const msg = 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is change order #' + no + ' (' + plusMoney(co.price) + ') for the extra work. Please review and sign here: ' + link;
+          renderCustomer(c.id, j.id);
+          f.innerHTML = '<p style="margin:0 0 10px">✓ Change order #' + no + ' is ready to sign. Copy the message and paste it into a text to ' + esc(c.name) + '.</p>' +
+            '<label class="f">Message<textarea id="comsg" rows="4">' + esc(msg) + '</textarea></label>' +
+            '<div class="paylink" style="margin-top:8px"><input readonly value="' + esc(link) + '" aria-label="Signing link"></div>' +
+            '<div class="row" style="margin-top:10px"><button type="button" class="btn primary" id="cocopymsg">Copy message</button><button type="button" class="btn" id="cocopylink">Copy link only</button>' +
+            '<span class="spacer"></span><button type="button" class="btn" data-close>Done</button></div>';
+          const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(what + ' copied'); } catch (e3) { prompt('Copy this:', text); } };
+          $('#cocopymsg', m).onclick = () => copy($('#comsg', m).value, 'Message');
+          $('#cocopylink', m).onclick = () => copy(link, 'Link');
+          $$('[data-close]', f).forEach((b) => { b.onclick = () => closeModal(); });
+          return;
         }
         closeModal();
         if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
@@ -2250,6 +2266,7 @@
     };
     $('#coprev', m).onclick = (e) => run(e.currentTarget, 'preview');
     $('#conow', m).onclick = (e) => run(e.currentTarget, 'now');
+    $('#colink', m).onclick = (e) => run(e.currentTarget, 'link');
     if ($('#comail', m)) $('#comail', m).onclick = (e) => run(e.currentTarget, 'email');
     setTimeout(() => f.found.focus(), 50);
   }
