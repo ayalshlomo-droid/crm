@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.5.1';
+  const APP_VERSION = '2.6.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1161,6 +1161,9 @@
   const PSTAGES = [['before', 'Before'], ['during', 'During'], ['after', 'After']];
   const PSTAGE_NAME = { before: 'Before', during: 'During', after: 'After', '': 'Other' };
   const customerUrl = (t) => LINK_BASE + '#' + t;
+  // Review page: photos.atticsafe.com/r#… (same site as the customer photo pages)
+  const REVIEW_BASE = PCFG.REVIEW_LINK_BASE || (/\/v\/?$/.test(LINK_BASE) ? LINK_BASE.replace(/\/v\/?$/, '/r') : 'https://photos.atticsafe.com/r');
+  const reviewUrl = (t) => REVIEW_BASE + '#' + t;
   const thumbsCache = new Map();
   const linking = new Map();
 
@@ -1278,11 +1281,13 @@
       (shown.length > 200 ? '<p class="muted small">Showing the newest 200. Open in Drive to see all.</p>' : '')
       : '<div class="muted small" style="margin-top:12px">No photos yet. Issac’s uploads from the photo app show up here too.</div>';
     const shownCount = list.filter((p) => p.shown).length;
+    const revBtn = list.some((p) => !p.isVideo) ? '<button type="button" class="btn" id="ph-review">⭐ Send review request</button>' : '';
     const link = '<div class="ph-link">' + (st.token
       ? '<div class="small"><b>Customer photo link</b> · ' + shownCount + ' of ' + list.length + ' visible. Open a photo and tick “Customer sees this”.</div>' +
         '<div class="row" style="margin-top:6px"><input class="linkbox" readonly value="' + esc(customerUrl(st.token)) + '" aria-label="Customer photo link">' +
-        '<button type="button" class="btn" id="ph-copy">Copy</button><button type="button" class="btn" id="ph-mail">Email it</button><button type="button" class="btn link" id="ph-off">Turn off link</button></div>'
-      : '<div class="row"><span class="small muted">Share chosen photos with the customer on photos.atticsafe.com.</span><span class="spacer"></span><button type="button" class="btn" id="ph-share">Create customer link</button></div>') + '</div>';
+        '<button type="button" class="btn" id="ph-copy">Copy</button><button type="button" class="btn" id="ph-mail">Email it</button><button type="button" class="btn link" id="ph-off">Turn off link</button></div>' +
+        (revBtn ? '<div class="row" style="margin-top:8px"><span class="small muted">Photos + your Google review link in one text.</span><span class="spacer"></span>' + revBtn + '</div>' : '')
+      : '<div class="row"><span class="small muted">Share chosen photos with the customer on photos.atticsafe.com.</span><span class="spacer"></span><button type="button" class="btn" id="ph-share">Create customer link</button>' + revBtn + '</div>') + '</div>';
     body.innerHTML = upHtml + tabs + grid + link;
     drawUploadProgress();
     $$('[data-ust]', body).forEach((b) => { b.onclick = () => { localStorage.setItem('crm.pstage.' + job.id, b.dataset.ust); drawPhotos(c, job); }; });
@@ -1298,6 +1303,7 @@
       try { await navigator.clipboard.writeText(customerUrl(st.token)); toast('Link copied'); } catch (e) { $('.linkbox').select(); toast('Press and hold the link to copy it'); }
     };
     if ($('#ph-mail')) $('#ph-mail').onclick = () => openCompose(c, job, { template: 'photos', link: customerUrl(st.token) });
+    if ($('#ph-review')) $('#ph-review').onclick = () => openReviewRequest(c, job);
     if ($('#ph-off')) $('#ph-off').onclick = async () => {
       if (!confirm('Turn off the customer photo link? Anyone who has it will no longer see the photos. You can make a new link later.')) return;
       try { await papi('unshare', { jobId: job.photoJobId }); st.token = ''; drawPhotos(c, job); toast('Link turned off'); } catch (e) { toast(e.message, { bad: true }); }
@@ -1350,6 +1356,61 @@
         }
       })();
     });
+  }
+
+  // Review request: pick 2-3 photos → a page where the customer saves them to their phone, then writes the Google review.
+  async function openReviewRequest(c, j) {
+    const st = j.photoJobId && S.photos[j.photoJobId];
+    let pre = [];
+    if (st) {
+      const ph = st.list.filter((p) => !p.isVideo);
+      pre = ph.filter((p) => p.stage === 'after').slice(0, 2).concat(ph.filter((p) => p.stage === 'before').slice(0, 1));
+      if (pre.length < 2) pre = ph.slice(0, 3);
+      pre = pre.map((p) => p.id);
+    }
+    const picked = await pickJobPhotos(j, {
+      title: 'Review request · pick 2–3 photos',
+      note: 'The customer sees only these photos. They can save them to their phone with one tap, then write your Google review and add them.',
+      okText: (n) => (n ? 'Next · ' + n + ' photo' + (n === 1 ? '' : 's') : 'Pick photos above'),
+      pre,
+    });
+    if (!picked || !picked.length) return;
+    if (picked.length > 6) toast('Using the first 6 photos you picked.');
+    const ids = picked.slice(0, 6).map((p) => p.id);
+    const first = firstName(c) === 'there' ? '' : firstName(c);
+    const m = openModal('Review request · ' + c.name, '<div id="rr-body"><div class="muted">Making the link…</div></div>', { sticky: true });
+    const body = $('#rr-body', m);
+    let link;
+    try {
+      const r = await papi('reviewLink', { jobId: j.photoJobId, ids, first }, 45000);
+      link = reviewUrl(r.token);
+    } catch (e) {
+      body.innerHTML = '<p class="err">' + esc(e.message) + '</p><div class="row"><button type="button" class="btn" data-close>Close</button></div>';
+      $$('[data-close]', body).forEach((b) => { b.onclick = () => closeModal(); });
+      return;
+    }
+    try { localStorage.setItem('crm.revreq.' + j.id, String(Date.now())); } catch (e) { /* fine */ }
+    noteLater(c.id, j.id, 'doc', 'Review request with ' + ids.length + ' photo' + (ids.length === 1 ? '' : 's') + ' — link ready to text');
+    markReviewAsked(j).then(() => { if ($('#docs-body')) drawDocs(c, j); });
+    const msg = 'Hi ' + (first || 'there') + ', thank you for choosing Attic Safe! Here are a few photos of your project. If you have a minute, we’d really appreciate a Google review — the page lets you save the photos and add them: ' + link + ' — ' + (myFirst() || 'Eli') + ', Attic Safe';
+    body.innerHTML = '<p style="margin:0 0 10px">✓ Ready. Copy the message and paste it into a text to ' + esc(c.name) + '.</p>' +
+      '<label class="f">Message<textarea id="rr-msg" rows="5">' + esc(msg) + '</textarea></label>' +
+      '<div class="paylink" style="margin-top:8px"><input readonly value="' + esc(link) + '" aria-label="Review page link"></div>' +
+      '<div class="row" style="margin-top:10px"><button type="button" class="btn primary" id="rr-copy">Copy message</button><button type="button" class="btn" id="rr-copylink">Copy link only</button>' +
+      '<a class="btn link" href="' + esc(link) + '" target="_blank" rel="noopener">See the page</a><span class="spacer"></span><button type="button" class="btn" data-close>Done</button></div>';
+    const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(what + ' copied'); } catch (e2) { prompt('Copy this:', text); } };
+    $('#rr-copy', m).onclick = () => copy($('#rr-msg', m).value, 'Message');
+    $('#rr-copylink', m).onclick = () => copy(link, 'Link');
+    $$('[data-close]', body).forEach((b) => { b.onclick = () => closeModal(); });
+  }
+  // After the completion report: a nudge to send the review request (once per job).
+  function promptReviewRequest(c, j) {
+    let sent = null; try { sent = localStorage.getItem('crm.revreq.' + j.id); } catch (e) { /* fine */ }
+    if (sent || !j.photoJobId) return;
+    const m = openModal('Job complete ✓', '<p style="margin:0 0 12px">The completion report is sent. Send ' + esc(firstName(c)) + ' a review request with photos of the job now?</p>' +
+      '<div class="row"><button type="button" class="btn primary" id="rr-go">⭐ Send review request</button><span class="spacer"></span><button type="button" class="btn" data-close>Later</button></div>');
+    $('#rr-go', m).onclick = () => { closeModal(); openReviewRequest(c, j); };
+    $$('[data-close]', m).forEach((b) => { b.onclick = () => closeModal(); });
   }
 
   let thumbQueue = [], thumbBusy = 0;
@@ -1986,6 +2047,7 @@
       coRowsHtml(c, j, ag, row) +
       row('Completion report', rp, signBtns(rp, 'report')) +
       (j.stage === 'completed' || j.stage === 'paid' ? row('Review request', { state: j.reviewAt ? 'signed' : 'none', text: j.reviewAt ? '✓ Asked ' + new Date(j.reviewAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Not asked yet' },
+        (PHOTO_API ? '<button type="button" class="btn primary" data-doc="revphotos">⭐ With photos</button>' : '') +
         (smsNumber(c) ? '<button type="button" class="btn" data-doc="revtext">Text</button>' : '') + (knownEmails(c).length ? '<button type="button" class="btn" data-doc="revmail">Email</button>' : '')) : '');
     $$('[data-doc]', box).forEach((b) => { b.onclick = () => docAction(c, j, b.dataset.doc, b.dataset.kind, b); });
     const rf = $('#docs-refresh'); if (rf) rf.onclick = () => loadDocs(c, j, true);
@@ -2061,6 +2123,7 @@
       if (p) openModal(p.title, '<p class="muted small" style="margin:0 0 10px">Sent ' + esc(new Date(p.sentAt).toLocaleString('en-US')) + ' by ' + esc(userName(p.by)) + ' to ' + esc(p.to) + (p.price ? ' · ' + esc(money(p.price)) : '') + '</p><div class="propview">' + esc(p.body) + '</div>');
       return;
     }
+    if (what === 'revphotos') return openReviewRequest(c, j);
     if (what === 'revtext') return openTexter(c, j, 'review');
     if (what === 'revmail') return openCompose(c, j, { template: 'review', onSent: () => drawDocs(c, j) });
     if (what === 'copy') { const l = signLinkOf(id); try { await navigator.clipboard.writeText(l); toast('Link copied'); } catch (e) { prompt('Copy this link:', l); } return; }
@@ -2175,6 +2238,7 @@
         closeModal();
         if (mode === 'now') window.open(signLinkOf(ag.id), '_blank', 'noopener');
         drawDocs(c, j); loadTimeline(c.id);
+        setTimeout(() => promptReviewRequest(c, j), 400);
       } catch (e) { $('#rerr', m).textContent = e.message; }
       finally { if (document.body.contains(btn)) { $$('button', f).forEach((b) => { b.disabled = false; }); btn.textContent = label; } }
     };
