@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.6.1';
+  const APP_VERSION = '2.7.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1164,6 +1164,9 @@
   // Review page: photos.atticsafe.com/r#… (same site as the customer photo pages)
   const REVIEW_BASE = PCFG.REVIEW_LINK_BASE || (/\/v\/?$/.test(LINK_BASE) ? LINK_BASE.replace(/\/v\/?$/, '/r') : 'https://photos.atticsafe.com/r');
   const reviewUrl = (t) => REVIEW_BASE + '#' + t;
+  // The workers' photo app: a link with #job=<folder> opens that job right away.
+  const WORKER_APP = PCFG.WORKER_APP_URL || 'https://ayalshlomo-droid.github.io/atticsafe-photos/';
+  const workerUrl = (pid) => WORKER_APP + '#job=' + encodeURIComponent(pid);
   const thumbsCache = new Map();
   const linking = new Map();
 
@@ -1282,7 +1285,8 @@
       : '<div class="muted small" style="margin-top:12px">No photos yet. Issac’s uploads from the photo app show up here too.</div>';
     const shownCount = list.filter((p) => p.shown).length;
     const revBtn = list.some((p) => !p.isVideo) ? '<button type="button" class="btn" id="ph-review">⭐ Send review request</button>' : '';
-    const link = '<div class="ph-link">' + (st.token
+    const worker = '<div class="ph-link"><div class="row"><span class="small muted"><b>For the crew:</b> a link that opens this job in the photo app, so photos go to the right customer.</span><span class="spacer"></span><button type="button" class="btn" id="ph-worker">📲 Send photo link to worker</button></div></div>';
+    const link = worker + '<div class="ph-link">' + (st.token
       ? '<div class="small"><b>Customer photo link</b> · ' + shownCount + ' of ' + list.length + ' visible. Open a photo and tick “Customer sees this”.</div>' +
         '<div class="row" style="margin-top:6px"><input class="linkbox" readonly value="' + esc(customerUrl(st.token)) + '" aria-label="Customer photo link">' +
         '<button type="button" class="btn" id="ph-copy">Copy</button><button type="button" class="btn" id="ph-mail">Email it</button><button type="button" class="btn link" id="ph-off">Turn off link</button></div>' +
@@ -1304,6 +1308,7 @@
     };
     if ($('#ph-mail')) $('#ph-mail').onclick = () => openCompose(c, job, { template: 'photos', link: customerUrl(st.token) });
     if ($('#ph-review')) $('#ph-review').onclick = () => openReviewRequest(c, job);
+    if ($('#ph-worker')) $('#ph-worker').onclick = () => openWorkerLink(c, job);
     if ($('#ph-off')) $('#ph-off').onclick = async () => {
       if (!confirm('Turn off the customer photo link? Anyone who has it will no longer see the photos. You can make a new link later.')) return;
       try { await papi('unshare', { jobId: job.photoJobId }); st.token = ''; drawPhotos(c, job); toast('Link turned off'); } catch (e) { toast(e.message, { bad: true }); }
@@ -1403,6 +1408,23 @@
     $('#rr-copy', m).onclick = () => copy($('#rr-msg', m).value, 'Message');
     $('#rr-copylink', m).onclick = () => copy(link, 'Link');
     $$('[data-close]', body).forEach((b) => { b.onclick = () => closeModal(); });
+  }
+  // A text for the crew: tapping the link opens this job in the photo app (they still sign in with their own PIN).
+  function openWorkerLink(c, j) {
+    if (!j.photoJobId) { toast('The photo folder is still being set up. Try again in a moment.', { bad: true }); return; }
+    const link = workerUrl(j.photoJobId);
+    const addr = String(c.address || '').trim();
+    const msg = 'Photos for ' + (addr || c.name) + (addr ? ' (' + c.name + ')' : '') + ': ' + link;
+    const m = openModal('Photo link for the crew', '<p style="margin:0 0 10px">Send this to the worker. The link opens <b>' + esc(addr || c.name) + '</b> in the photo app, so the photos go to this customer.</p>' +
+      '<label class="f">Message<textarea id="wl-msg" rows="3">' + esc(msg) + '</textarea></label>' +
+      '<div class="paylink" style="margin-top:8px"><input readonly value="' + esc(link) + '" aria-label="Photo app link"></div>' +
+      '<div class="row" style="margin-top:10px"><button type="button" class="btn primary" id="wl-copy">Copy message</button><button type="button" class="btn" id="wl-copylink">Copy link only</button>' +
+      '<span class="spacer"></span><button type="button" class="btn" data-close>Done</button></div>' +
+      '<p class="small muted" style="margin:10px 0 0">It only works after they sign in with their own PIN, so a forwarded link shows nothing to anyone else.</p>');
+    const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(what + ' copied'); } catch (e2) { prompt('Copy this:', text); } };
+    $('#wl-copy', m).onclick = () => copy($('#wl-msg', m).value, 'Message');
+    $('#wl-copylink', m).onclick = () => copy(link, 'Link');
+    $$('[data-close]', m).forEach((b) => { b.onclick = () => closeModal(); });
   }
   // After the completion report: a nudge to send the review request (once per job).
   function promptReviewRequest(c, j) {
