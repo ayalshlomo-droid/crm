@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.7.0';
+  const APP_VERSION = '2.7.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -4210,6 +4210,13 @@
     if (p[0] !== 'new') S.leadPrefill = null; // a lead fills the New customer form only right after "Add to CRM"
     if (p[0] === 'new') return renderCustomerForm('');
     if (p[0] === 'leads') return p[1] === 'results' ? renderLeadResults() : renderLeads();
+    if (p[0] === 'pj' && p[1]) { // from the photo app's upload email: the job that uses this photo folder
+      const pid = decodeURIComponent(p[1]);
+      const j = (S.jobs || []).filter((x) => x.photoJobId === pid).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
+      if (!j) toast('That photo folder is not linked to a customer in the CRM yet.', { bad: true });
+      history.replaceState(null, '', j ? '#/c/' + j.customerId + '/j/' + j.id : '#/board');
+      return render();
+    }
     if (p[0] === 'c' && p[1]) {
       if (p[2] === 'edit') return renderCustomerForm(p[1]);
       if (p[2] === 'j' && p[4] === 'proposal') return renderProposal(p[1], p[3]);
