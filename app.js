@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.6.0';
+  const APP_VERSION = '2.6.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -1392,7 +1392,8 @@
     try { localStorage.setItem('crm.revreq.' + j.id, String(Date.now())); } catch (e) { /* fine */ }
     noteLater(c.id, j.id, 'doc', 'Review request with ' + ids.length + ' photo' + (ids.length === 1 ? '' : 's') + ' — link ready to text');
     markReviewAsked(j).then(() => { if ($('#docs-body')) drawDocs(c, j); });
-    const msg = 'Hi ' + (first || 'there') + ', thank you for choosing Attic Safe! Here are a few photos of your project. If you have a minute, we’d really appreciate a Google review — the page lets you save the photos and add them: ' + link + ' — ' + (myFirst() || 'Eli') + ', Attic Safe';
+    const nPh = ids.length === 1 ? 'a photo' : ids.length + ' photos';
+    const msg = 'Hi ' + (first || 'there') + ', thank you for choosing Attic Safe! Would you leave us a quick Google review? It takes about a minute, and we picked ' + nPh + ' of your job you can add to it: ' + link + ' — ' + (myFirst() || 'Eli') + ', Attic Safe';
     body.innerHTML = '<p style="margin:0 0 10px">✓ Ready. Copy the message and paste it into a text to ' + esc(c.name) + '.</p>' +
       '<label class="f">Message<textarea id="rr-msg" rows="5">' + esc(msg) + '</textarea></label>' +
       '<div class="paylink" style="margin-top:8px"><input readonly value="' + esc(link) + '" aria-label="Review page link"></div>' +
