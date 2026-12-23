@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.7.1';
+  const APP_VERSION = '2.8.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -36,7 +36,19 @@
   // Change orders: extra work found after the job started. Only signed ones count toward the total.
   function coList(j) { return j && Array.isArray(j.changeOrders) ? j.changeOrders : []; }
   function coAdded(j) { return coList(j).filter((o) => o.signedAt).reduce((t, o) => t + (Number(o.price) || 0), 0); }
-  function totalOf(j) { return j.price !== '' && j.price != null ? (Number(j.price) || 0) + coAdded(j) : (coAdded(j) || ''); }
+  // Discounts: a promotion or reason, as a percent of the original contract price or a dollar amount.
+  // Change orders are added at full price (a percent discount does not apply to them).
+  function discList(j) { return j && Array.isArray(j.discounts) ? j.discounts : []; }
+  const rnd2 = (n) => Math.round(n * 100) / 100;
+  function discAmount(j, o) { const v = Number(o && o.value) || 0; return rnd2(o && o.kind === 'pct' ? Math.max(0, Number(j.price) || 0) * v / 100 : v); }
+  function discTotal(j) { return rnd2(discList(j).reduce((t, o) => t + discAmount(j, o), 0)); }
+  const discLabel = (o) => (o.name || 'Discount') + (o.kind === 'pct' ? ' (' + Number(o.value) + '%)' : '');
+  const minusMoney = (v) => '-' + money(Math.abs(Number(v) || 0));
+  function totalOf(j) {
+    const has = j.price !== '' && j.price != null;
+    if (!has && !coAdded(j)) return '';
+    return rnd2((has ? Number(j.price) || 0 : 0) + coAdded(j) - discTotal(j));
+  }
   function finalBalance(j) { const t = totalOf(j); return t === '' ? '' : t - (Number(j.deposit) || 0); }
   const userName = (id) => { const u = S.users.find((x) => x.id === id); return u ? u.name : ''; };
   const custById = (id) => S.customers.find((c) => c.id === id);
@@ -582,9 +594,10 @@
           timeSelect('inspEnd', inspEndOf(j), { label: 'Arrival window to', blank: '—' }) + '</div></div>' +
         '<label class="f">Expected start <span class="hint">on the agreement</span><input name="jobDate" type="date" value="' + esc(j.jobDate) + '"></label>' +
         '<label class="f">Expected completion <span class="hint">on the agreement</span><input name="endDate" type="date" value="' + esc(j.endDate) + '"></label>' +
-        '<label class="f">' + (cos.length ? 'Original price' : 'Price') + '<input name="price" inputmode="decimal" value="' + esc(j.price ? money(j.price) : '') + '" placeholder="$0" autocomplete="off"></label>' +
+        '<label class="f">' + (cos.length || discList(j).length ? 'Original price' : 'Price') + '<input name="price" inputmode="decimal" value="' + esc(j.price ? money(j.price) : '') + '" placeholder="$0" autocomplete="off"></label>' +
         '<label class="f">Deposit<input name="deposit" inputmode="decimal" value="' + esc(j.deposit ? money(j.deposit) : '') + '" placeholder="$0" autocomplete="off"></label>' +
         '<div class="f"><span>Balance due</span><div class="balance" id="bal">' + (bal === '' ? '—' : money(bal)) + '</div></div>' + coNote +
+        '<div class="f span3 disc-box" id="discbox">' + discHtml(j) + '</div>' +
         '<label class="f span3">Scope of work<textarea name="scope" placeholder="What we’re doing on this job — goes into the agreement later">' + esc(j.scope) + '</textarea></label>' +
         '<label class="f">Handled by<select name="owner">' + S.users.map((u) => '<option value="' + esc(u.id) + '"' + (j.owner === u.id ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select></label>' +
       '</div>' +
@@ -670,9 +683,12 @@
       jf.addEventListener('change', markDirty);
       const upd = () => {
         const p = Number(String(jf.price.value).replace(/[$,\s]/g, '')), d = Number(String(jf.deposit.value).replace(/[$,\s]/g, ''));
-        $('#bal').textContent = jf.price.value.trim() || coAdded(cur) ? money((p || 0) + coAdded(cur) - (d || 0)) : '—';
+        const live = Object.assign({}, cur, { price: jf.price.value.trim() ? (p || 0) : '' });
+        $('#bal').textContent = jf.price.value.trim() || coAdded(cur) ? money(totalOf(live) - (d || 0)) : '—';
+        $$('[data-discamt]', jf).forEach((el) => { const o = discList(cur)[Number(el.dataset.discamt)]; if (o) el.textContent = minusMoney(discAmount(live, o)); });
       };
       jf.price.addEventListener('input', upd); jf.deposit.addEventListener('input', upd);
+      bindDiscounts(c, cur);
       if (!cur.inspectionAt) jf.inspTime.dataset.auto = '1'; // first time booked here: start with a 2-hour window
       linkWindow(jf.inspTime, jf.inspEnd);
       jf.addEventListener('submit', async (e) => {
@@ -748,6 +764,94 @@
       if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the email has the right time.', { bad: true }); return; }
       openCompose(c, cur, { template: 'insp' });
     };
+  }
+
+  /* ---------------- discounts on a job ---------------- */
+  function discHtml(j) {
+    const l = discList(j);
+    return '<div class="disc-head"><span>Discounts</span><span class="spacer"></span><button type="button" class="btn small-btn" id="disc-add">+ Add discount</button></div>' +
+      (l.length ? '<ul class="disc-list">' + l.map((o, i) => '<li><span class="disc-name">' + esc(discLabel(o)) + '</span><span class="spacer"></span><b class="disc-amt" data-discamt="' + i + '">' + esc(minusMoney(discAmount(j, o))) + '</b>' +
+        '<button type="button" class="btn link" data-discedit="' + i + '">Edit</button><button type="button" class="btn link danger-link" data-discrm="' + i + '">Remove</button></li>').join('') + '</ul>' +
+        '<div class="muted small">Taken off the total and the balance due, and listed on the completion report.</div>'
+        : '<div class="muted small">A promotion or a reason (e.g. Veteran discount), by percent or by amount.</div>');
+  }
+  function bindDiscounts(c, j) {
+    const box = $('#discbox'); if (!box) return;
+    $('#disc-add', box).onclick = () => openDiscount(c, j, -1);
+    $$('[data-discedit]', box).forEach((b) => { b.onclick = () => openDiscount(c, j, Number(b.dataset.discedit)); });
+    $$('[data-discrm]', box).forEach((b) => {
+      b.onclick = () => {
+        const jj = freshJob(j), o = discList(jj)[Number(b.dataset.discrm)]; if (!o) return;
+        if (!confirm('Remove the discount “' + discLabel(o) + '”?')) return;
+        saveDiscounts(c, jj, discList(jj).filter((x) => x.id !== o.id), 'Discount removed: ' + discLabel(o));
+      };
+    });
+  }
+  const freshJob = (j) => (S.jobs || []).find((x) => x.id === j.id) || j; // the list can be reloaded in the background
+  async function saveDiscounts(c, j, list, note) {
+    j = freshJob(j);
+    const box = $('#discbox'); if (box) $$('button', box).forEach((b) => { b.disabled = true; });
+    try {
+      const out = await api('saveJob', { job: { id: j.id, customerId: j.customerId, discounts: list }, quiet: true });
+      Object.assign(j, out.job); saveCache();
+      api('addNote', { customerId: j.customerId, jobId: j.id, type: 'note', text: note + ' · new total ' + (money(totalOf(j)) || '$0') }).then(() => loadTimeline(c.id)).catch(() => {});
+      toast(note);
+      const jf = $('#jform');
+      if (jf && jf.dataset.dirty === '1') { // keep what they are typing on the job card: only redraw the discounts and the balance
+        if (box) { box.innerHTML = discHtml(j); bindDiscounts(c, j); }
+        jf.price.dispatchEvent(new Event('input'));
+      } else renderCustomer(c.id, j.id);
+      return true;
+    } catch (e) {
+      toast(e.message, { bad: true });
+      if (box) $$('button', box).forEach((b) => { b.disabled = false; });
+      return false;
+    }
+  }
+  function openDiscount(c, j, idx) {
+    j = freshJob(j);
+    const o = idx >= 0 ? discList(j)[idx] : null;
+    let kind = o ? o.kind : 'pct';
+    const jf = $('#jform');
+    const priceNow = () => (jf && moneyNum(jf.price.value)) || Number(j.price) || 0;
+    const html = '<form id="dform" novalidate>' +
+      '<label class="f">Promotion or reason<input name="name" maxlength="120" value="' + esc(o ? o.name : '') + '" placeholder="e.g. Veteran discount, Winter promo, Referral" autocomplete="off"></label>' +
+      '<div class="f" style="margin-top:12px"><span>Discount by</span><div class="seg" role="group" aria-label="Discount by">' +
+        '<button type="button" data-dk="pct">Percent %</button><button type="button" data-dk="amt">Amount $</button></div></div>' +
+      '<label class="f" style="margin-top:12px"><span id="dval-lbl"></span><input name="value" inputmode="decimal" value="' + esc(o ? String(o.value) : '') + '" autocomplete="off"></label>' +
+      '<p class="co-note" id="dprev" style="margin:12px 0 0"></p>' +
+      '<div class="row" style="margin-top:14px"><button class="btn primary" id="dsave">' + (o ? 'Save discount' : 'Add discount') + '</button><button type="button" class="btn" data-close>Cancel</button></div></form>';
+    const m = openModal(o ? 'Edit discount' : 'Add a discount', html);
+    const f = $('#dform', m);
+    const val = () => Math.abs(moneyNum(String(f.value.value).replace('%', '')));
+    const draft = () => ({ id: o ? o.id : 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: f.name.value.trim(), kind, value: val(), createdAt: o ? o.createdAt : '', by: o ? o.by : S.user.id });
+    const preview = () => {
+      $('#dval-lbl', m).textContent = kind === 'pct' ? 'Percent off the original price' : 'Amount off';
+      f.value.placeholder = kind === 'pct' ? 'e.g. 10' : 'e.g. $250';
+      $$('[data-dk]', m).forEach((b) => b.classList.toggle('on', b.dataset.dk === kind));
+      const jj = Object.assign({}, j, { price: priceNow() });
+      const d = draft();
+      const list = discList(j).filter((x) => !o || x.id !== o.id).concat(val() ? [d] : []);
+      const total = totalOf(Object.assign({}, jj, { discounts: list }));
+      $('#dprev', m).innerHTML = !priceNow() && kind === 'pct' ? 'Add the price on the job first — a percent is taken off the original price.' :
+        val() ? '<b>' + esc(minusMoney(discAmount(jj, d))) + '</b> off' + (kind === 'pct' ? ' (' + val() + '% of ' + esc(money(priceNow())) + ')' : '') + ' · new total <b>' + esc(money(total) || '$0') + '</b> · balance due <b>' + esc(money(rnd2(total - (Number(j.deposit) || 0)))) + '</b>' :
+        'Type the ' + (kind === 'pct' ? 'percent' : 'amount') + ' to see the new total.';
+    };
+    $$('[data-dk]', m).forEach((b) => { b.onclick = () => { kind = b.dataset.dk; preview(); f.value.focus(); }; });
+    f.addEventListener('input', preview);
+    preview();
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const d = draft();
+      if (!d.name) { toast('Type the promotion or the reason', { bad: true }); f.name.focus(); return; }
+      if (!d.value) { toast('Type the ' + (kind === 'pct' ? 'percent' : 'amount'), { bad: true }); f.value.focus(); return; }
+      if (kind === 'pct' && d.value > 100) { toast('A percent can’t be more than 100', { bad: true }); f.value.focus(); return; }
+      const list = o ? discList(j).map((x) => (x.id === o.id ? d : x)) : discList(j).concat([d]);
+      if ((Number(j.price) || 0) + coAdded(j) - discTotal(Object.assign({}, j, { discounts: list })) < 0) { toast('The discounts are more than the total', { bad: true }); return; }
+      const btn = $('#dsave', m); btn.disabled = true;
+      const ok = await saveDiscounts(c, j, list, (o ? 'Discount changed: ' : 'Discount added: ') + discLabel(d) + ' ' + minusMoney(discAmount(j, d)));
+      if (ok) closeModal(); else btn.disabled = false;
+    });
   }
 
   function guardDirty() {
@@ -1930,7 +2034,10 @@
       });
     }
     w.heading('FINAL PAYMENT SUMMARY');
-    w.rows((cos.length ? [['Original Contract Price', money(j.price) || '$0'], ['Change Orders', plusMoney(coAdded(j))]] : [])
+    const dl = discList(j);
+    w.rows((cos.length || dl.length ? [['Original Contract Price', money(j.price) || '$0']] : [])
+      .concat(cos.length ? [['Change Orders', plusMoney(coAdded(j))]] : [])
+      .concat(dl.map((o) => ['Discount - ' + discLabel(o), minusMoney(discAmount(j, o))]))
       .concat([['Total Project Cost', money(totalOf(j)) || '-'], ['Deposit Previously Paid', money(j.deposit) || '$0'], ['Balance Paid Today', money(finalBalance(j)) || '-']]), w.M, w.W - 2 * w.M);
     w.y -= 6;
     w.finePrint(st.reportFinePrint);
@@ -2197,6 +2304,7 @@
         : '<p class="muted small" style="margin:12px 0 0">No photos for this customer yet, so the report has no photo link.</p>') +
       '<div class="grid g3" style="margin-top:12px"><div class="f"><span>Total</span><div class="balance">' + esc(money(totalOf(j)) || '—') + '</div></div><div class="f"><span>Deposit paid</span><div class="balance">' + esc(money(j.deposit) || '$0') + '</div></div><div class="f"><span>Balance paid today</span><div class="balance">' + esc(money(finalBalance(j)) || '—') + '</div></div></div>' +
       (coList(j).some((o) => o.signedAt) ? '<p class="small" style="margin:8px 0 0">Includes ' + coList(j).filter((o) => o.signedAt).map((o) => 'change order #' + o.no + ' (' + esc(plusMoney(o.price)) + ')').join(', ') + ' — listed in the report.</p>' : '') +
+      (discList(j).length ? '<p class="small" style="margin:8px 0 0">Includes ' + discList(j).map((o) => esc(discLabel(o)) + ' (' + esc(minusMoney(discAmount(j, o))) + ')').join(', ') + ' — listed in the report.</p>' : '') +
       (coList(j).some((o) => !o.signedAt) ? '<p class="small warn-text" style="margin:8px 0 0">' + coList(j).filter((o) => !o.signedAt).map((o) => 'Change order #' + o.no).join(', ') + ' is not signed yet, so it is not in the total.</p>' : '') +
       '<p class="muted small">Prices come from the job. Change them on the job card if needed.</p>' +
       (balDue(c, j) > 0 ? '<label class="check"><input type="checkbox" name="payafter" checked><span>Show <b>Pay Now</b> after they sign (' + esc(money(balDue(c, j))) + ' balance)<br><span class="muted small">On the thank-you page right after they submit</span></span></label>' : '') +
