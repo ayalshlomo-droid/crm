@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.8.0';
+  const APP_VERSION = '2.9.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -548,7 +548,13 @@
         form.dataset.dirty = '';
         if (lead) { // the lead leaves the "new" list
           S.leadPrefill = null;
-          markLead(lead, 'booked', out.customer.id).catch(() => toast('Customer added — but the lead is still in the Leads list. Tap “Done” there.', { bad: true }));
+          const newCid = out.customer.id;
+          // The lead's notes go onto the customer's timeline on the server: reload the timeline once that's saved
+          // (the customer page opens right away and would otherwise show the timeline without them).
+          markLead(lead, 'booked', newCid).then(() => {
+            delete S.activity[newCid]; S.fetchedAt['tl:' + newCid] = 0;
+            if (location.hash.indexOf('#/c/' + newCid) === 0) loadTimeline(newCid);
+          }).catch(() => toast('Customer added — but the lead is still in the Leads list. Tap “Done” there.', { bad: true }));
         }
         toast(isNew ? 'Customer added' : 'Saved');
         location.hash = '#/c/' + out.customer.id;
@@ -2736,7 +2742,8 @@
       const name = (KIND_NAME[p.kind] || 'Payment') + ' · ' + money(p.amount);
       const a = ' data-id="' + esc(p.id) + '"';
       if (p.status === 'paid') {
-        return '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + esc(name) + '</div><div class="doc-s ok">✓ Paid by ' + esc(p.method === 'check' ? 'check #' + p.ref : PAY_HOW[p.method] || p.method) + ' · ' + day(p.paidAt) + (p.receiptSentAt ? ' · receipt emailed' : '') + '</div></div><div class="doc-b">' +
+        return '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + esc(name) + '</div><div class="doc-s ok">✓ Paid by ' + esc(p.method === 'check' ? 'check #' + p.ref : PAY_HOW[p.method] || p.method) + ' · ' + day(p.paidAt) + (p.receiptSentAt ? ' · receipt emailed' : '') + '</div>' +
+          (p.forText && p.forText !== KIND_NAME[p.kind] ? '<div class="doc-s">For: ' + esc(p.forText) + '</div>' : '') + '</div><div class="doc-b">' +
           (p.receiptUrl ? '<a class="btn" href="' + esc(p.receiptUrl) + '" target="_blank" rel="noopener">Square receipt</a>' : '') +
           (hasMail && p.method !== 'square' ? '<button type="button" class="btn" data-pay="receipt"' + a + '>' + (p.receiptSentAt ? 'Email receipt again' : 'Email receipt') + '</button>' : '') +
           '<button type="button" class="btn link danger-link" data-pay="void"' + a + '>Undo</button></div></div>';
@@ -2757,17 +2764,30 @@
         const what = b.dataset.pay;
         if (what === 'copy') { const l = payLinkOf(p); try { await navigator.clipboard.writeText(l); toast('Payment link copied'); } catch (e) { prompt('Copy this link:', l); } return; }
         if (what === 'record') return openRecordPay(c, j, p);
-        if (what === 'receipt') {
-          if (!confirm('Email the receipt to ' + c.email + '?')) return;
-          try { const r = await api('sendReceipt', { id: p.id, to: [c.email] }); p.receiptSentAt = new Date().toISOString(); toast('Receipt emailed to ' + r.to); delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j); } catch (e) { toast(e.message, { bad: true }); }
-          return;
-        }
+        if (what === 'receipt') return openSendReceipt(c, j, p);
         if (what === 'cancel' || what === 'void') {
           if (!confirm(what === 'cancel' ? 'Cancel this payment link? The customer won’t be able to pay with it anymore.' : 'Take back this payment (entered by mistake)?' + (p.squarePaymentId ? '\n\nIt stays in Square — remove it there too if needed.' : ''))) return;
           try { const r = await api('voidPayment', { id: p.id }); Object.assign(p, r.payment); toast(what === 'cancel' ? 'Payment link cancelled' : 'Payment taken back'); delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j); } catch (e) { toast(e.message, { bad: true }); }
         }
       };
     });
+  }
+  // "Email receipt (again)": change what it's for, then send (a PDF receipt is attached).
+  function openSendReceipt(c, j, p) {
+    const m = openModal('Email the receipt · ' + (KIND_NAME[p.kind] || 'Payment') + ' ' + money(p.amount),
+      '<form id="srform"><p style="margin:0 0 12px">To <b>' + esc(c.email) + '</b> — with a PDF receipt attached' + (p.receiptNo ? ' (receipt # ' + esc(p.receiptNo) + ')' : '') + '.</p>' +
+      '<label class="f"><span>What it’s for <span class="hint">shown on the receipt</span></span><input name="forText" maxlength="200" value="' + esc(p.forText || KIND_NAME[p.kind] || 'Payment') + '" autocomplete="off"></label>' +
+      '<p class="err" id="srerr"></p><div class="row" style="margin-top:6px"><button class="btn primary" id="srsend">Email receipt</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#srform', m);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $('#srsend', m); btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const r = await api('sendReceipt', { id: p.id, to: [c.email], forText: f.forText.value.trim() });
+        Object.assign(p, r.payment || { receiptSentAt: new Date().toISOString() });
+        closeModal(); toast('Receipt emailed to ' + r.to); delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j);
+      } catch (e2) { $('#srerr', m).textContent = e2.message; btn.disabled = false; btn.textContent = 'Email receipt'; }
+    };
   }
   // Before the service agreement is emailed: confirm, and choose whether the email gets a "Pay now" link for the deposit (off unless ticked).
   // Resolves { pay: true/false }, or null when cancelled.
@@ -2835,11 +2855,16 @@
       '<form id="rpform">' + payWhatHtml(c, j, kind, amt) +
       '<fieldset class="payfs" style="margin-top:12px"><legend>How they paid</legend><div class="paymeths">' + meth('check', 'Check') + meth('zelle', 'Zelle') + meth('cash', 'Cash') + meth('card', 'Card in Square app') + '</div></fieldset>' +
       '<label class="f" id="rp-ref-row" style="margin-top:10px" hidden><span id="rp-ref-lbl">Check number</span><input name="ref" inputmode="numeric" autocomplete="off"></label>' +
+      '<label class="f" style="margin-top:10px"><span>What it’s for <span class="hint">shown on the receipt</span></span><input name="forText" maxlength="200" value="' + esc((req && req.forText) || KIND_NAME[kind]) + '" placeholder="e.g. Deposit – attic insulation removal and R-49 blown insulation" autocomplete="off"></label>' +
       (c.email ? '<label class="check" style="margin-top:12px"><input type="checkbox" name="receipt" checked><span>Email a receipt to ' + esc(c.email) + '</span></label>' : '<p class="muted small">No email saved, so no receipt email.</p>') +
       '<p class="muted small" id="rp-sq" style="margin:8px 0 0">' + (sq && sq.connected ? 'Also recorded in Square' + (sq.live ? '' : ' (TEST mode)') + ' — no money is charged.' : 'Square isn’t connected, so it’s recorded in the CRM only.') + '</p>' +
       '<p class="err" id="rperr"></p><div class="row" style="margin-top:6px"><button class="btn primary" id="rpsave">Mark as paid</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
     const f = $('#rpform', m);
     bindPayWhat(f, c, j);
+    // "What it's for" follows Deposit / Balance / Payment until it's typed in.
+    let forTyped = !!(req && req.forText);
+    f.forText.addEventListener('input', () => { forTyped = true; });
+    $$('input[name=kind]', f).forEach((r) => r.addEventListener('change', () => { if (!forTyped) f.forText.value = KIND_NAME[r.value] || 'Payment'; }));
     const clientId = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     f.addEventListener('input', () => { $('#rperr', m).textContent = ''; });
     $$('input[name=method]', f).forEach((r) => {
@@ -2862,7 +2887,7 @@
       if (method === 'check' && !f.ref.value.trim()) { err.textContent = 'Enter the check number.'; f.ref.focus(); return; }
       const btn = $('#rpsave', m); btn.disabled = true; btn.textContent = 'Saving…';
       try {
-        const r = await api('recordPayment', { customerId: c.id, jobId: j.id, paymentId: req ? req.id : '', kind: kindV, amount, method, ref: f.ref.value.trim(), sendReceipt: !!(f.receipt && f.receipt.checked), to: c.email ? [c.email] : [], clientId });
+        const r = await api('recordPayment', { customerId: c.id, jobId: j.id, paymentId: req ? req.id : '', kind: kindV, amount, method, ref: f.ref.value.trim(), forText: f.forText.value.trim(), sendReceipt: !!(f.receipt && f.receipt.checked), to: c.email ? [c.email] : [], clientId });
         const l = S.pays[c.id] || (S.pays[c.id] = []);
         const i = l.findIndex((x) => x.id === r.payment.id); if (i >= 0) l[i] = r.payment; else l.push(r.payment);
         if (r.job) { Object.assign(j, r.job); saveCache(); }
@@ -4117,7 +4142,8 @@
         // Booked: a short row with the customer. Lost: the whole card (phone, email, why) so you can find them if they come back.
         const bookedRow = (l) => '<div class="row lead-done-row"><span><b>' + esc(l.name) + '</b> ' + chip(l) + ' <span class="muted small">' + esc(leadWhen(l.at)) + ' · booked</span></span><span class="spacer"></span>' +
           (l.customerId && custById(l.customerId) ? '<a class="btn small" href="#/c/' + esc(l.customerId) + '">Open customer</a>' : '') +
-          '<button type="button" class="btn small link" data-lback="' + esc(l.id) + '">Back to open</button></div>';
+          '<button type="button" class="btn small link" data-lback="' + esc(l.id) + '">Back to open</button></div>' +
+          ((l.log || []).length ? '<div class="lead-booked-hist">' + histHtml(l) + '</div>' : '');
         const lostCard = (l) => '<div class="card lead lost" data-lead="' + esc(l.id) + '">' +
           '<div class="row lead-top"><b class="lead-name">' + esc(l.name) + '</b>' + chip(l) + '<span class="spacer"></span><span class="muted small">' + esc(leadWhen(l.at)) + '</span></div>' +
           '<div class="lead-status late">Lost' + (l.lostReason ? ': ' + esc(l.lostReason) : '') + '</div>' +

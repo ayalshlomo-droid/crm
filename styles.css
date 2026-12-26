@@ -705,3 +705,4 @@ button.chip.on { background: var(--navy); border-color: var(--navy); color: #fff
 .disc-list li { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-top: 1px solid #f0e6c8; flex-wrap: wrap; }
 .disc-list li:first-child { border-top: 0; }
 .disc-amt { color: #a33; }
+.lead-booked-hist { margin: -4px 0 8px; font-size: 14px; }
