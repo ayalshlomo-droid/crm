@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.0.0';
+  const APP_VERSION = '3.0.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -3144,7 +3144,7 @@
   /* Texting. Once the CallRail texting number is set up (S.texting.on), texts go out from the CRM:
      the message always shows first, so it can be changed before Send. Without it, the phone's texting app opens. */
   function crOn() { return !!(S.texting && S.texting.on); }
-  const CARD_LINK = 'crm.atticsafe.com/attic-safe.vcf'; // a contact card: Attic Safe, the logo and the texting number
+  const CARD_LINK = 'crm.atticsafe.com/as.vcf'; // a contact card: Attic Safe, the logo and the texting number
   const CARD_LINE = 'Save our number: ' + CARD_LINK;
   const TEXT_PART = 140, TEXT_MAX_PARTS = 6;
   // How many texts a message goes out as (cut between words, like the server does).
@@ -3208,14 +3208,13 @@
     const via = crOn();
     const nums = phoneChoices(c);
     if (!nums.length) nums.push({ d: digits10(smsNumber(c)), label: c.name });
-    const sentBefore = !!(c.id && (S.texts[c.id] || []).some((t) => t.src === 'cr' && t.dir === 'out'));
     const html = '<form id="tform" novalidate>' +
       (via ? '<p class="muted small" style="margin:0 0 10px">From the Attic Safe texting number <b>' + esc(prettyPhone(S.texting.number)) + '</b>' + (nums.length > 1 ? '' : ' to <b>' + esc(prettyPhone(nums[0].d)) + '</b>') + '. Check the message and change anything you like, then send.</p>' +
           (nums.length > 1 ? '<label class="f" style="margin-bottom:12px">To<select name="to">' + nums.map((n) => '<option value="' + n.d + '">' + esc(prettyPhone(n.d) + ' · ' + n.label) + '</option>').join('') + '</select></label>' : '')
         : '<p class="muted small" style="margin:0 0 10px">To <b>' + esc(prettyPhone(firstPhone(c.phone) || c.phone)) + '</b>. This opens your texting app with the message ready — you press send there.</p>') +
       '<label class="f">Message<select name="tpl">' + Object.keys(tpls).filter((k) => (k !== 'sign' || (j && j.agreementId)) && (k !== 'schedule' || wdList(j).length)).map((k) => '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>' + esc(tpls[k].name) + '</option>').join('') + '</select></label>' +
       '<label class="f" style="margin-top:12px"><span class="sr-only">Text</span><textarea name="body" rows="6" style="min-height:140px">' + esc(tpls[key].make(c, j)) + '</textarea></label>' +
-      (via ? '<div id="tcount"></div><label class="check" style="margin-top:8px"><input type="checkbox" name="card"' + (sentBefore ? '' : ' checked') + '> Add “' + esc(CARD_LINE) + '” <span class="muted small">— one tap saves Attic Safe in their contacts</span></label>' : '') +
+      (via ? '<div id="tcount"></div><label class="check" style="margin-top:8px"><input type="checkbox" name="card"> Add “' + esc(CARD_LINE) + '” <span class="muted small">— one tap saves Attic Safe in their contacts</span></label>' : '') +
       '<p class="err" id="terr"></p>' +
       '<div class="row" style="margin-top:8px">' + (via ? '<button class="btn primary" id="tsend">Send text</button>' : '<a class="btn primary" id="tgo" href="#">Open in my texting app</a>') +
         '<button type="button" class="btn" data-close>Cancel</button>' + (via ? '<span class="spacer"></span><a class="btn link" id="tgo" href="#">Use my phone’s texting app</a>' : '') + '</div></form>';
