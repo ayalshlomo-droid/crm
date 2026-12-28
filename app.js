@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.0.1';
+  const APP_VERSION = '3.0.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -4439,7 +4439,7 @@
   }
 
   // Note / call log + stage + next follow-up + who handles it.
-  const LOG_KINDS = [['called', 'Called – no answer'], ['voicemail', 'Left voicemail'], ['talked', 'Talked'], ['texted', 'Texted'], ['emailed', 'Emailed'], ['note', 'Just a note']];
+  const LOG_KINDS = [['called', 'Called – no answer'], ['voicemail', 'Left voicemail'], ['talked', 'Talked'], ['texted', 'Texted'], ['emailed', 'Emailed'], ['metachat', 'Meta chat'], ['note', 'Just a note']];
   function followChips(cur) {
     return '<div class="chips" id="fu-chips">' + [['', 'None'], [ymdPlus(0), 'Today'], [ymdPlus(1), 'Tomorrow'], [ymdPlus(3), 'In 3 days'], [ymdPlus(7), 'Next week']].map(([v, t]) =>
       '<button type="button" class="chip' + ((cur || '') === v ? ' on' : '') + '" data-fu="' + v + '">' + t + '</button>').join('') +
