@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '2.9.0';
+  const APP_VERSION = '3.0.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -24,6 +24,7 @@
     who: localStorage.getItem('crm.who') || 'all',
     showLost: false, q: '', emails: {}, photos: {}, proposals: {}, settings: null, fetchedAt: {},
     calMode: localStorage.getItem('crm.calMode') || 'month', calDate: '', calDay: '', calShow: 'both',
+    texting: { on: false }, // the CallRail texting number (on once it is set up on the server)
   };
   const app = document.getElementById('app');
 
@@ -195,18 +196,18 @@
   }
 
   function saveCache() {
-    try { localStorage.setItem('crm.cache', JSON.stringify({ user: S.user, users: S.users, customers: S.customers, jobs: S.jobs, settings: S.settings, at: S.loadedAt })); } catch (e) { /* full */ }
+    try { localStorage.setItem('crm.cache', JSON.stringify({ user: S.user, users: S.users, customers: S.customers, jobs: S.jobs, settings: S.settings, texting: S.texting, at: S.loadedAt })); } catch (e) { /* full */ }
   }
   function loadCache() {
     try {
       const c = JSON.parse(localStorage.getItem('crm.cache') || 'null');
-      if (c && c.user) Object.assign(S, { user: c.user, users: c.users, customers: c.customers, jobs: c.jobs, settings: c.settings || null, loadedAt: 0 });
+      if (c && c.user) Object.assign(S, { user: c.user, users: c.users, customers: c.customers, jobs: c.jobs, settings: c.settings || null, texting: c.texting || { on: false }, loadedAt: 0 });
       return !!(c && c.user);
     } catch (e) { return false; }
   }
   async function refresh(quiet) {
     const out = await api('bootstrap');
-    S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.settings = out.settings || S.settings; if (out.mySignature !== undefined) S.mySig = out.mySignature; S.loadedAt = Date.now();
+    S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.settings = out.settings || S.settings; if (out.mySignature !== undefined) S.mySig = out.mySignature; S.texting = out.texting || { on: false }; S.loadedAt = Date.now();
     saveCache();
     if (!quiet || !isEditing()) render();
     if (!S.leadsAt || Date.now() - S.leadsAt > 120000) loadLeads().catch(() => {}); // the "Leads" count in the menu
@@ -232,8 +233,9 @@
         '<a href="#/calendar" class="' + (active === 'calendar' ? 'on' : '') + '">Calendar</a>' +
         '<a href="#/customers" class="' + (active === 'customers' ? 'on' : '') + '">Customers</a>' +
         '<a href="#/leads" class="' + (active === 'leads' ? 'on' : '') + '">Leads<span class="nav-badge" id="leads-badge"' + (newLeadCount() ? '' : ' hidden') + '>' + newLeadCount() + '</span></a>' +
+        (crOn() ? '<a href="#/texts" class="' + (active === 'texts' ? 'on' : '') + '">Texts<span class="nav-badge" id="texts-badge"' + (S.texting.unread ? '' : ' hidden') + '>' + (S.texting.unread || 0) + '</span></a>' : '') +
         '<a href="#/inspect">Inspect</a>' +
-        '<a href="#/new" class="' + (active === 'new' ? 'on' : '') + '">+ New</a>' +
+        '<a href="#/new" class="nav-new' + (active === 'new' ? ' on' : '') + '" aria-label="New customer">+<span class="nav-new-t"> New</span></a>' +
       '</nav>' +
       '<div class="top-right">' +
         '<form class="search-top" id="top-search" role="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>' +
@@ -1509,14 +1511,17 @@
     markReviewAsked(j).then(() => { if ($('#docs-body')) drawDocs(c, j); });
     const nPh = ids.length === 1 ? 'a photo' : ids.length + ' photos';
     const msg = 'Hi ' + (first || 'there') + ', thank you for choosing Attic Safe! Would you leave us a quick Google review? It takes about a minute, and we picked ' + nPh + ' of your job you can add to it: ' + link + ' — ' + (myFirst() || 'Eli') + ', Attic Safe';
-    body.innerHTML = '<p style="margin:0 0 10px">✓ Ready. Copy the message and paste it into a text to ' + esc(c.name) + '.</p>' +
+    const canText = crOn() && !!smsNumber(c);
+    body.innerHTML = '<p style="margin:0 0 10px">✓ Ready. ' + (canText ? 'Send it as a text, or copy the message.' : 'Copy the message and paste it into a text to ' + esc(c.name) + '.') + '</p>' +
       '<label class="f">Message<textarea id="rr-msg" rows="5">' + esc(msg) + '</textarea></label>' +
       '<div class="paylink" style="margin-top:8px"><input readonly value="' + esc(link) + '" aria-label="Review page link"></div>' +
-      '<div class="row" style="margin-top:10px"><button type="button" class="btn primary" id="rr-copy">Copy message</button><button type="button" class="btn" id="rr-copylink">Copy link only</button>' +
+      '<div class="row" style="margin-top:10px">' + (canText ? '<button type="button" class="btn primary" id="rr-text">💬 Send as a text</button>' : '') +
+      '<button type="button" class="btn' + (canText ? '' : ' primary') + '" id="rr-copy">Copy message</button><button type="button" class="btn" id="rr-copylink">Copy link only</button>' +
       '<a class="btn link" href="' + esc(link) + '" target="_blank" rel="noopener">See the page</a><span class="spacer"></span><button type="button" class="btn" data-close>Done</button></div>';
     const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(what + ' copied'); } catch (e2) { prompt('Copy this:', text); } };
     $('#rr-copy', m).onclick = () => copy($('#rr-msg', m).value, 'Message');
     $('#rr-copylink', m).onclick = () => copy(link, 'Link');
+    if (canText) $('#rr-text', m).onclick = () => { const t = $('#rr-msg', m).value; closeModal(); openTexter(c, j, '', { text: t, label: 'Review request with photos' }); };
     $$('[data-close]', body).forEach((b) => { b.onclick = () => closeModal(); });
   }
   // A text for the crew: tapping the link opens this job in the photo app (they still sign in with their own PIN).
@@ -2448,14 +2453,17 @@
           const link = signLinkOf(ag.id);
           const msg = 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is change order #' + no + ' (' + plusMoney(co.price) + ') for the extra work. Please review and sign here: ' + link;
           renderCustomer(c.id, j.id);
-          f.innerHTML = '<p style="margin:0 0 10px">✓ Change order #' + no + ' is ready to sign. Copy the message and paste it into a text to ' + esc(c.name) + '.</p>' +
+          const canText = crOn() && !!smsNumber(c);
+          f.innerHTML = '<p style="margin:0 0 10px">✓ Change order #' + no + ' is ready to sign. ' + (canText ? 'Send it as a text, or copy the message.' : 'Copy the message and paste it into a text to ' + esc(c.name) + '.') + '</p>' +
             '<label class="f">Message<textarea id="comsg" rows="4">' + esc(msg) + '</textarea></label>' +
             '<div class="paylink" style="margin-top:8px"><input readonly value="' + esc(link) + '" aria-label="Signing link"></div>' +
-            '<div class="row" style="margin-top:10px"><button type="button" class="btn primary" id="cocopymsg">Copy message</button><button type="button" class="btn" id="cocopylink">Copy link only</button>' +
+            '<div class="row" style="margin-top:10px">' + (canText ? '<button type="button" class="btn primary" id="cotext">💬 Send as a text</button>' : '') +
+            '<button type="button" class="btn' + (canText ? '' : ' primary') + '" id="cocopymsg">Copy message</button><button type="button" class="btn" id="cocopylink">Copy link only</button>' +
             '<span class="spacer"></span><button type="button" class="btn" data-close>Done</button></div>';
           const copy = async (text, what) => { try { await navigator.clipboard.writeText(text); toast(what + ' copied'); } catch (e3) { prompt('Copy this:', text); } };
           $('#cocopymsg', m).onclick = () => copy($('#comsg', m).value, 'Message');
           $('#cocopylink', m).onclick = () => copy(link, 'Link');
+          if (canText) $('#cotext', m).onclick = () => { const t = $('#comsg', m).value; closeModal(); openTexter(c, j, '', { text: t, label: 'Change order #' + no }); };
           $$('[data-close]', f).forEach((b) => { b.onclick = () => closeModal(); });
           return;
         }
@@ -2749,6 +2757,7 @@
           '<button type="button" class="btn link danger-link" data-pay="void"' + a + '>Undo</button></div></div>';
       }
       return '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + esc(name) + '</div><div class="doc-s">Payment link sent ' + day(p.createdAt) + ' · not paid yet' + (p.squareUrl ? '' : ' · Zelle / check only') + '</div></div><div class="doc-b">' +
+        (crOn() && smsNumber(c) ? '<button type="button" class="btn" data-pay="text"' + a + '>Text link</button>' : '') +
         '<button type="button" class="btn" data-pay="copy"' + a + '>Copy link</button>' +
         '<button type="button" class="btn primary" data-pay="record"' + a + '>Mark paid</button>' +
         '<button type="button" class="btn link danger-link" data-pay="cancel"' + a + '>Cancel</button></div></div>';
@@ -2763,6 +2772,10 @@
       b.onclick = async () => {
         const what = b.dataset.pay;
         if (what === 'copy') { const l = payLinkOf(p); try { await navigator.clipboard.writeText(l); toast('Payment link copied'); } catch (e) { prompt('Copy this link:', l); } return; }
+        if (what === 'text') {
+          const kind = String(KIND_NAME[p.kind] || 'payment').toLowerCase();
+          return openTexter(c, j, '', { label: 'Payment link', text: 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is the link to pay the ' + kind + ' (' + money(p.amount) + ') online: ' + payLinkOf(p) });
+        }
         if (what === 'record') return openRecordPay(c, j, p);
         if (what === 'receipt') return openSendReceipt(c, j, p);
         if (what === 'cancel' || what === 'void') {
@@ -3128,48 +3141,264 @@
     review: { name: 'Review request', make: (c) => 'Hi ' + firstName(c) + ', thank you for choosing Attic Safe! If you have a minute, a quick Google review would mean a lot to us: ' + reviewLink() },
   };
 
-  // Opens the phone's messaging app with the text filled in (Google Voice sends it if it is your texting app).
-  function openTexter(c, j, key) {
-    if (!smsNumber(c)) { toast('No phone number saved for ' + c.name, { bad: true }); return; }
-    key = key || (j && j.stage === 'inspection' && j.inspectionAt && j.inspectionAt.slice(0, 10) >= todayStr() ? 'reminder' : 'blank');
-    const html = '<form id="tform" novalidate>' +
-      '<p class="muted small" style="margin:0 0 10px">To <b>' + esc(prettyPhone(firstPhone(c.phone) || c.phone)) + '</b>. This opens your texting app with the message ready — you press send there.</p>' +
-      '<label class="f">Message<select name="tpl">' + Object.keys(TEXTS).filter((k) => (k !== 'sign' || (j && j.agreementId)) && (k !== 'schedule' || wdList(j).length)).map((k) => '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>' + esc(TEXTS[k].name) + '</option>').join('') + '</select></label>' +
-      '<label class="f" style="margin-top:12px"><span class="sr-only">Text</span><textarea name="body" rows="6" style="min-height:140px">' + esc(TEXTS[key].make(c, j)) + '</textarea></label>' +
-      '<div class="row" style="margin-top:12px"><a class="btn primary" id="tgo" href="#">Open in my texting app</a><button type="button" class="btn" data-close>Cancel</button></div></form>';
-    const m = openModal('Text ' + c.name, html);
-    const f = $('#tform', m), go = $('#tgo', m);
-    const upd = () => { go.href = smsHref(c, f.body.value); };
+  /* Texting. Once the CallRail texting number is set up (S.texting.on), texts go out from the CRM:
+     the message always shows first, so it can be changed before Send. Without it, the phone's texting app opens. */
+  function crOn() { return !!(S.texting && S.texting.on); }
+  const CARD_LINK = 'crm.atticsafe.com/attic-safe.vcf'; // a contact card: Attic Safe, the logo and the texting number
+  const CARD_LINE = 'Save our number: ' + CARD_LINK;
+  const TEXT_PART = 140, TEXT_MAX_PARTS = 6;
+  // How many texts a message goes out as (cut between words, like the server does).
+  function textParts(t) {
+    let rest = String(t || '').trim(), n = 0;
+    while (rest.length > TEXT_PART) {
+      let cut = Math.max(rest.lastIndexOf(' ', TEXT_PART), rest.lastIndexOf('\n', TEXT_PART));
+      if (cut < TEXT_PART / 2) cut = TEXT_PART;
+      n++; rest = rest.slice(cut).trim();
+    }
+    return n + (rest ? 1 : 0);
+  }
+  // Every number saved on the customer and their contacts.
+  function phoneChoices(c) {
+    const out = [];
+    const add = (p, label) => (String(p || '').match(/\+?1?[\s.-]?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}/g) || []).forEach((x) => { const d = digits10(x); if (d && !out.some((o) => o.d === d)) out.push({ d, label }); });
+    add(c.phone, c.name);
+    (c.contacts || []).forEach((x) => add(x.phone, x.name + (x.role ? ' (' + x.role + ')' : '')));
+    return out;
+  }
+  const linkify = (h) => h.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+  const txtWhen = (iso) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  function bubbleHtml(t) {
+    const out = t.dir === 'out';
+    const who = out ? (userName(t.by) || t.by || 'Attic Safe') : (t.src === 'gv' ? 'Google Voice' : '');
+    return '<div class="txt' + (out ? ' out' : '') + '"><div class="txt-b">' + linkify(esc(t.text)) +
+      (t.media || []).map((u) => '<a class="txt-media" href="' + esc(u) + '" target="_blank" rel="noopener">📎 Picture</a>').join('') + '</div>' +
+      '<div class="muted small">' + esc([txtWhen(t.at), who].filter(Boolean).join(' · ')) + '</div></div>';
+  }
+  // Message box with the count of texts under it, used by the Text window and the conversation page.
+  function bindTextCount(ta, out, extra) {
+    const upd = () => {
+      const t = ta.value.trim() + (extra && extra() ? '\n' + extra() : '');
+      const n = ta.value.trim() ? textParts(t) : 0;
+      out.className = 'tx-count small' + (n > TEXT_MAX_PARTS ? ' bad' : ' muted');
+      out.textContent = !n ? '' : t.length + ' characters · ' + (n > TEXT_MAX_PARTS ? 'too long for a text — make it shorter' : n === 1 ? '1 text' : n + ' texts (a text holds 140 characters; they arrive one after the other)');
+      return n;
+    };
+    ta.addEventListener('input', upd);
     upd();
-    f.body.addEventListener('input', upd);
-    f.tpl.addEventListener('change', () => { f.body.value = TEXTS[f.tpl.value].make(c, j); upd(); });
-    go.addEventListener('click', () => {
-      const tpl = f.tpl.value, body = f.body.value;
-      setTimeout(closeModal, 300);
-      api('addNote', { customerId: c.id, jobId: j ? j.id : '', type: 'text', text: 'Text to ' + prettyPhone(firstPhone(c.phone) || c.phone) + ' (opened in the texting app):\n' + body })
-        .then((out) => { addEntry(c.id, out.entry); if ($('#tl')) drawTimeline(c.id); }).catch(() => {});
+    return upd;
+  }
+  async function crSend(to, text, cid, jid) {
+    const out = await api('sendText', { to, text, customerId: cid || '', jobId: jid || '' });
+    if (cid) {
+      addEntry(cid, out.entry);
+      if ($('#tl')) drawTimeline(cid);
+      S.texts[cid] = (out.sent || []).slice().reverse().concat(S.texts[cid] || []);
+    }
+    toast(out.parts > 1 ? 'Text sent (' + out.parts + ' parts)' : 'Text sent');
+    return out;
+  }
+
+  // The Text window. x.text = a ready message (change order link, review request…); x.onSent runs after it goes out.
+  function openTexter(c, j, key, x) {
+    x = x || {};
+    if (!smsNumber(c)) { toast('No phone number saved for ' + c.name, { bad: true }); return; }
+    const custom = x.text != null;
+    const tpls = Object.assign(custom ? { custom: { name: x.label || 'This message', make: () => x.text } } : {}, TEXTS);
+    key = custom ? 'custom' : key || (j && j.stage === 'inspection' && j.inspectionAt && j.inspectionAt.slice(0, 10) >= todayStr() ? 'reminder' : 'blank');
+    const via = crOn();
+    const nums = phoneChoices(c);
+    if (!nums.length) nums.push({ d: digits10(smsNumber(c)), label: c.name });
+    const sentBefore = !!(c.id && (S.texts[c.id] || []).some((t) => t.src === 'cr' && t.dir === 'out'));
+    const html = '<form id="tform" novalidate>' +
+      (via ? '<p class="muted small" style="margin:0 0 10px">From the Attic Safe texting number <b>' + esc(prettyPhone(S.texting.number)) + '</b>' + (nums.length > 1 ? '' : ' to <b>' + esc(prettyPhone(nums[0].d)) + '</b>') + '. Check the message and change anything you like, then send.</p>' +
+          (nums.length > 1 ? '<label class="f" style="margin-bottom:12px">To<select name="to">' + nums.map((n) => '<option value="' + n.d + '">' + esc(prettyPhone(n.d) + ' · ' + n.label) + '</option>').join('') + '</select></label>' : '')
+        : '<p class="muted small" style="margin:0 0 10px">To <b>' + esc(prettyPhone(firstPhone(c.phone) || c.phone)) + '</b>. This opens your texting app with the message ready — you press send there.</p>') +
+      '<label class="f">Message<select name="tpl">' + Object.keys(tpls).filter((k) => (k !== 'sign' || (j && j.agreementId)) && (k !== 'schedule' || wdList(j).length)).map((k) => '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>' + esc(tpls[k].name) + '</option>').join('') + '</select></label>' +
+      '<label class="f" style="margin-top:12px"><span class="sr-only">Text</span><textarea name="body" rows="6" style="min-height:140px">' + esc(tpls[key].make(c, j)) + '</textarea></label>' +
+      (via ? '<div id="tcount"></div><label class="check" style="margin-top:8px"><input type="checkbox" name="card"' + (sentBefore ? '' : ' checked') + '> Add “' + esc(CARD_LINE) + '” <span class="muted small">— one tap saves Attic Safe in their contacts</span></label>' : '') +
+      '<p class="err" id="terr"></p>' +
+      '<div class="row" style="margin-top:8px">' + (via ? '<button class="btn primary" id="tsend">Send text</button>' : '<a class="btn primary" id="tgo" href="#">Open in my texting app</a>') +
+        '<button type="button" class="btn" data-close>Cancel</button>' + (via ? '<span class="spacer"></span><a class="btn link" id="tgo" href="#">Use my phone’s texting app</a>' : '') + '</div></form>';
+    const m = openModal('Text ' + c.name, html, { sticky: via });
+    const f = $('#tform', m), go = $('#tgo', m);
+    const toNum = () => (f.to ? f.to.value : nums[0].d);
+    const full = () => f.body.value.trim() + (f.card && f.card.checked ? '\n' + CARD_LINE : '');
+    const upd = () => { go.href = 'sms:+1' + toNum() + '?body=' + encodeURIComponent(via ? full() : f.body.value); };
+    const count = via ? bindTextCount(f.body, $('#tcount', m), () => (f.card.checked ? CARD_LINE : '')) : () => 0;
+    upd();
+    f.body.addEventListener('input', () => { upd(); m.dataset.changed = '1'; });
+    if (f.to) f.to.addEventListener('change', upd);
+    if (f.card) f.card.addEventListener('change', () => { count(); upd(); });
+    f.tpl.addEventListener('change', () => { f.body.value = tpls[f.tpl.value].make(c, j); count(); upd(); });
+    // What follows sending (either way): the to-do item goes away, the review is marked as asked.
+    const followUps = (tpl) => {
       if (tpl === 'review' && j) markReviewAsked(j).then(() => { if ($('#docs-body')) drawDocs(c, j); });
       const onBoard = !!$('#todo');
       const after = () => setTimeout(() => { if (onBoard && $('#todo') && !$('.modal-wrap')) render(); }, 400);
       if (j && ['followup', 'reminder'].indexOf(tpl) >= 0) snoozeJob(j, tpl === 'reminder' && j.inspectionAt ? dayAfter(j.inspectionAt.slice(0, 10)) : inDays(3), true).then(after);
       else if (j && tpl === 'schedule' && nextWorkDay(j) && nextWorkDay(j).date <= inDays(1)) snoozeJob(j, dayAfter(nextWorkDay(j).date), true).then(after);
       else if (tpl === 'review') setTimeout(after, 1500);
+    };
+    go.addEventListener('click', () => {
+      const tpl = f.tpl.value, body = via ? full() : f.body.value;
+      setTimeout(closeModal, 300);
+      if (c.id) api('addNote', { customerId: c.id, jobId: j ? j.id : '', type: 'text', text: 'Text to ' + prettyPhone(toNum()) + ' (opened in the texting app):\n' + body })
+        .then((out) => { addEntry(c.id, out.entry); if ($('#tl')) drawTimeline(c.id); }).catch(() => {});
+      followUps(tpl);
+      if (x.onSent) x.onSent(body);
+    });
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!via) return;
+      const err = $('#terr', m); err.textContent = '';
+      if (!f.body.value.trim()) { err.textContent = 'Write the text first.'; f.body.focus(); return; }
+      if (/\[(link|work days)\]/.test(f.body.value)) { err.textContent = 'Fill in the [link] / [work days] part first.'; return; }
+      if (count() > TEXT_MAX_PARTS) { err.textContent = 'That is too long for a text. Make it shorter, or send it by email.'; return; }
+      const btn = $('#tsend', m); btn.disabled = true; btn.textContent = 'Sending…';
+      const tpl = f.tpl.value, body = full();
+      try {
+        await crSend(toNum(), body, c.id, j ? j.id : '');
+        closeModal();
+        if (c.id && $('#texts-slot')) loadTexts(c, true);
+        followUps(tpl);
+        if (x.onSent) x.onSent(body);
+      } catch (e2) { err.textContent = e2.message; btn.disabled = false; btn.textContent = 'Send text'; }
     });
   }
 
   S.texts = S.texts || {};
-  async function loadTexts(c) {
+  async function loadTexts(c, force) {
     const slot = $('#texts-slot'); if (!slot) return;
     if (!smsNumber(c)) { slot.innerHTML = ''; return; }
     const draw = (list) => {
-      if (!$('#texts-slot')) return;
-      $('#texts-slot').innerHTML = list && list.length ? '<section class="card"><div class="row"><h2>Texts from ' + esc(firstName(c)) + '</h2><span class="muted small">from Google Voice</span><span class="spacer"></span><button type="button" class="btn" id="treply">Text back</button></div>' +
-        '<div class="texts">' + list.map((t) => '<div class="txt"><div class="txt-b">' + esc(t.text) + '</div><div class="muted small">' + esc(new Date(t.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) + '</div></div>').join('') + '</div></section>' : '';
-      const b = $('#treply'); if (b) b.onclick = () => openTexter(c, jobsOf(c.id).slice(-1)[0]);
+      const el = $('#texts-slot'); if (!el) return;
+      list = list || [];
+      const on = crOn();
+      if (!list.length && !on) { el.innerHTML = ''; return; }
+      const gv = list.some((t) => t.src === 'gv');
+      el.innerHTML = '<section class="card"><div class="row"><h2>Texts</h2><span class="muted small">' + (on ? 'with the Attic Safe texting number' + (gv ? ' (and Google Voice)' : '') : 'from Google Voice') + '</span><span class="spacer"></span>' +
+        '<button type="button" class="btn" id="treply">' + (on ? 'Text' : 'Text back') + '</button></div>' +
+        (list.length ? '<div class="texts">' + list.slice(0, 30).reverse().map(bubbleHtml).join('') + '</div>' : '<div class="muted small" style="margin-top:10px">No texts yet.</div>') + '</section>';
+      $('#treply').onclick = () => openTexter(c, jobsOf(c.id).slice(-1)[0]);
     };
     if (S.texts[c.id]) draw(S.texts[c.id]);
-    if (S.texts[c.id] && isFresh('tx:' + c.id)) return;
-    try { const r = await api('texts', { customerId: c.id }); S.texts[c.id] = r.texts; S.fetchedAt['tx:' + c.id] = Date.now(); draw(r.texts); } catch (e) { /* texts are optional */ }
+    if (S.texts[c.id] && !force && isFresh('tx:' + c.id)) return;
+    try { const r = await api('texts', { customerId: c.id }); S.texts[c.id] = r.texts; S.fetchedAt['tx:' + c.id] = Date.now(); draw(r.texts); } catch (e) { if (!S.texts[c.id]) draw([]); }
+  }
+
+  /* ---------------- Texts page: every conversation with the texting number ---------------- */
+  function drawTextsBadge() {
+    const b = $('#texts-badge'); if (!b) return;
+    const n = (S.texting && S.texting.unread) || 0; b.textContent = n; b.hidden = !n;
+  }
+  // A number that isn't a customer: maybe a lead (from the leads list).
+  function textWho(t) {
+    if (t.name) return { name: t.name, sub: prettyPhone(t.phone) };
+    const l = allLeads().find((x) => digits10(x.phone) === t.phone);
+    return l ? { name: l.name, sub: prettyPhone(t.phone) + ' · lead', lead: l } : { name: prettyPhone(t.phone), sub: 'Not in the CRM' };
+  }
+  function renderTexts() {
+    if (!crOn()) { app.innerHTML = shell('texts', '<h1>Texts</h1><p class="muted">Texting from the CRM isn’t set up yet.</p>'); bindShell(); return; }
+    const st = S.textInbox;
+    const rows = (st && st.threads) || [];
+    const html = '<div class="row" style="margin:4px 0 6px"><h1 style="margin:0">Texts</h1><span class="spacer"></span><button type="button" class="btn" id="txrefresh">↻ Check now</button><button type="button" class="btn primary" id="txnew">+ New text</button></div>' +
+      '<p class="muted small" style="margin:0 0 14px">Your texting number: <b>' + esc(prettyPhone(S.texting.number)) + '</b>. New texts show up here a few minutes after CallRail emails atticsafe@gmail.com about them — tap Check now to look right away.' +
+        (st && st.apiCalls != null ? ' CallRail API use this month: ' + st.apiCalls + ' of ' + st.apiFree + ' free (the CRM stops by itself before it would cost anything).' : '') + '</p>' +
+      (st && st.pollError ? '<div class="warn-box">' + (/free CallRail/.test(st.pollError) ? '' : 'Couldn’t check CallRail just now: ') + esc(st.pollError) + '</div>' : '') +
+      (st ? (rows.length ? '<div class="card tx-list">' + rows.map((t) => {
+        const w = textWho(t);
+        return '<a class="tx-row' + (t.unread ? ' unread' : '') + '" href="#/texts/' + esc(t.phone) + '"><div style="min-width:0;flex:1"><div class="tx-name">' + esc(w.name) + (t.unread ? ' <span class="nav-badge">' + t.unread + '</span>' : '') + '</div>' +
+          '<div class="tx-last">' + (t.lastDir === 'out' ? 'You: ' : '') + esc(t.lastText) + '</div><div class="muted small">' + esc(w.sub) + '</div></div><div class="muted small tx-when">' + esc(ago(t.lastAt)) + '</div></a>';
+      }).join('') + '</div>' : '<div class="card muted">No texts yet.</div>') : '<div class="card muted" id="txloading">Loading…</div>');
+    app.innerHTML = shell('texts', html);
+    bindShell();
+    const load = async (btn) => {
+      if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+      try {
+        const r = await api('textInbox', btn ? { fresh: true } : {});
+        S.textInbox = r; S.textInboxAt = Date.now();
+        S.texting.unread = r.threads.reduce((n, t) => n + (t.unread || 0), 0); saveCache();
+        if (location.hash === '#/texts' && !isEditing()) renderTexts();
+      } catch (e) { if (btn) { btn.disabled = false; btn.textContent = '↻ Check now'; } toast(e.message, { bad: true }); }
+    };
+    $('#txrefresh').onclick = (e) => load(e.currentTarget);
+    $('#txnew').onclick = () => openNewText();
+    if (!S.leads) loadLeads().then(() => { if (location.hash === '#/texts' && !isEditing()) renderTexts(); }).catch(() => {});
+    if (!st || Date.now() - (S.textInboxAt || 0) > 20000) load();
+  }
+  // Text a number that isn't open anywhere else (a new lead who called, a contact…).
+  function openNewText() {
+    const m = openModal('New text', '<form id="ntform"><label class="f">Phone number<input name="to" type="tel" autocomplete="off" placeholder="(512) 555-0123"></label>' +
+      '<p class="err" id="nterr"></p><div class="row" style="margin-top:8px"><button class="btn primary">Next</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#ntform', m);
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      const d = digits10(f.to.value);
+      if (!d) { $('#nterr', m).textContent = 'Type a 10-digit phone number.'; return; }
+      closeModal();
+      location.hash = '#/texts/' + d;
+    };
+  }
+  function renderTextThread(phone, noLoad) {
+    const p = digits10(phone);
+    if (!crOn() || !p) { location.hash = '#/texts'; return; }
+    S.threads = S.threads || {};
+    const th = S.threads[p];
+    const inboxRow = ((S.textInbox && S.textInbox.threads) || []).find((t) => t.phone === p) || { phone: p, name: th ? th.name : '' };
+    const c = th && th.customerId ? custById(th.customerId) : null;
+    const w = textWho(Object.assign({}, inboxRow, { name: c ? c.name : inboxRow.name }));
+    const html = '<a class="back" href="#/texts">← Texts</a>' +
+      '<section class="card tx-thread"><div class="row" style="gap:8px;flex-wrap:wrap"><div style="min-width:0;flex:1"><h1 style="margin:0">' + esc(w.name) + '</h1><div class="muted small">' + esc(w.sub) + '</div></div>' +
+        '<button type="button" class="btn" id="txcheck" aria-label="Check for new texts" title="Check for new texts">↻</button><a class="btn" href="' + esc(telUrl('+1' + p)) + '">Call</a>' +
+        (c ? '<a class="btn" href="#/c/' + esc(c.id) + '">Open customer</a>' : w.lead ? '<a class="btn" href="#/leads">Open leads</a>' : '<button type="button" class="btn" id="txlead">+ Add as a lead</button>') + '</div>' +
+        '<div class="texts" id="txmsgs">' + (th ? (th.texts.length ? th.texts.map(bubbleHtml).join('') : '<div class="muted small">No texts with this number yet.</div>') : '<div class="muted small">Loading…</div>') + '</div>' +
+        '<form id="txform" class="tx-compose" novalidate><label class="f"><span class="sr-only">Message</span><textarea name="body" rows="3" placeholder="Write a text…"></textarea></label><div id="txcount"></div>' +
+          '<p class="err" id="txerr"></p><div class="row"><button class="btn primary" id="txsend">Send text</button><span class="muted small">From ' + esc(prettyPhone(S.texting.number)) + '</span></div></form></section>';
+    app.innerHTML = shell('texts', html);
+    bindShell();
+    const box = $('#txmsgs');
+    const toBottom = () => { box.scrollTop = box.scrollHeight; };
+    toBottom();
+    const f = $('#txform');
+    const count = bindTextCount(f.body, $('#txcount'));
+    const lb = $('#txlead');
+    if (lb) lb.onclick = () => openNewLead(() => { location.hash = '#/leads'; }, { phone: prettyPhone(p) });
+    const draw = () => {
+      const t = S.threads[p]; if (!t || !$('#txmsgs')) return;
+      $('#txmsgs').innerHTML = t.texts.length ? t.texts.map(bubbleHtml).join('') : '<div class="muted small">No texts with this number yet.</div>';
+      toBottom();
+    };
+    const load = async (fresh) => {
+      try {
+        const r = await api('textThread', fresh ? { phone: p, fresh: true } : { phone: p });
+        const had = S.threads[p];
+        S.threads[p] = r;
+        const row = ((S.textInbox && S.textInbox.threads) || []).find((t) => t.phone === p);
+        if (row && row.unread) { S.texting.unread = Math.max(0, (S.texting.unread || 0) - row.unread); row.unread = 0; drawTextsBadge(); }
+        if (!had && location.hash === '#/texts/' + p && !f.body.value) renderTextThread(p, true); else draw();
+      } catch (e) { if (!S.threads[p] && $('#txmsgs')) $('#txmsgs').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
+    };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $('#txerr'); err.textContent = '';
+      const text = f.body.value.trim();
+      if (!text) { f.body.focus(); return; }
+      if (count() > TEXT_MAX_PARTS) { err.textContent = 'That is too long for a text. Make it shorter.'; return; }
+      const btn = $('#txsend'); btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const out = await crSend(p, text, c ? c.id : '', '');
+        const t = S.threads[p] = S.threads[p] || { texts: [] };
+        t.texts = t.texts.concat(out.sent || []);
+        f.body.value = ''; count(); draw();
+        if (S.textInbox) S.textInboxAt = 0;
+      } catch (e2) { err.textContent = e2.message; }
+      btn.disabled = false; btn.textContent = 'Send text';
+    };
+    $('#txcheck').onclick = async (e) => { const b = e.currentTarget; b.disabled = true; await load(true); if (document.body.contains(b)) b.disabled = false; };
+    if (!noLoad) load();
+    // While this conversation is open, look for new texts every 30 seconds.
+    clearInterval(S.threadTimer);
+    S.threadTimer = setInterval(() => { if (location.hash !== '#/texts/' + p || !$('#txmsgs')) { clearInterval(S.threadTimer); return; } if (!document.hidden) load(); }, 30000);
   }
 
   /* follow-ups: what needs doing, worked out from the jobs (nothing is sent by itself) */
@@ -4052,6 +4281,15 @@
   // Copies message n, to paste into Google Voice yourself. Nothing is marked: you mark the contact with "Contacted / note".
   async function copyLeadMessage(l, n) {
     const text = leadMessage(l, n);
+    // With the texting number: the message opens to check and send from the CRM, and the lead is marked by itself.
+    if (crOn() && digits10(l.phone)) {
+      const known = leadMatch(l);
+      return openTexter(known || { id: '', name: l.name, phone: l.phone }, null, '', { text, label: 'Message ' + n, onSent: async () => {
+        const change = { stage: n > 1 ? 'waiting' : 'contacted', followUp: ymdPlus(leadGaps()[n - 1]), msgs: Math.max(Number(l.msgs) || 0, n), contact: true, log: { kind: 'message', text: 'Texted message ' + n + ' from the CRM' } };
+        if (l.status === 'waiting' && n === 1) change.stage = 'waiting';
+        try { await saveLead(l, change); if (location.hash === '#/leads' && !$('.modal-wrap')) renderLeads(); } catch (e) { toast('Sent, but the lead wasn’t updated: ' + e.message, { bad: true }); }
+      } });
+    }
     let copied = false;
     try { await navigator.clipboard.writeText(text); copied = true; } catch (e) { /* not allowed here */ }
     if (copied) { toast('Message ' + n + ' copied — paste it in Google Voice' + (l.phone ? ' to ' + l.phone : '') + ', then tap “Contacted / note”'); return; }
@@ -4114,7 +4352,7 @@
         (all4 && leadDue(l) && !m ? '<div class="lead-known">All 4 messages sent and no answer yet. Mark it lost, or set another follow-up.</div>' : '') +
         '<div class="row lead-btns">' +
           '<button type="button" class="btn navy" data-llog="' + esc(l.id) + '">📝 Contacted / note</button>' +
-          '<button type="button" class="btn" data-lmsg="' + esc(l.id) + '">📋 Copy message ' + (all4 ? '' : n) + '</button>' +
+          '<button type="button" class="btn" data-lmsg="' + esc(l.id) + '">' + (crOn() && digits10(l.phone) ? '💬 Text message ' : '📋 Copy message ') + (all4 ? '' : n) + '</button>' +
           '<button type="button" class="btn link" data-lpick="' + esc(l.id) + '" aria-label="Choose another message">Other message</button>' +
           (l.link ? '<a class="btn link" href="' + esc(l.link) + '" target="_blank" rel="noopener">Facebook inbox</a>' : '') +
           '<span class="spacer"></span>' +
@@ -4272,10 +4510,11 @@
     };
   }
   // A lead you type in: a phone call, a referral…
-  function openNewLead(done) {
+  function openNewLead(done, pre) {
+    pre = pre || {};
     const m = openModal('New lead', '<form id="nlform"><div class="grid g2">' +
       '<label class="f span2">Name *<input name="name" required autocomplete="off"></label>' +
-      '<label class="f">Phone<input name="phone" type="tel" autocomplete="off"></label><label class="f">Email<input name="email" type="email" autocomplete="off"></label>' +
+      '<label class="f">Phone<input name="phone" type="tel" autocomplete="off" value="' + esc(pre.phone || '') + '"></label><label class="f">Email<input name="email" type="email" autocomplete="off"></label>' +
       '<label class="f">Zip<input name="zip" inputmode="numeric" maxlength="10" autocomplete="off"></label>' +
       '<label class="f">Came from<select name="source">' + LEAD_SOURCES.map((s) => '<option>' + esc(s) + '</option>').join('') + '</select></label>' +
       '<label class="f span2">What they want / note<textarea name="note" rows="3"></textarea></label>' +
@@ -4344,6 +4583,7 @@
     if (p[0] !== 'new') S.leadPrefill = null; // a lead fills the New customer form only right after "Add to CRM"
     if (p[0] === 'new') return renderCustomerForm('');
     if (p[0] === 'leads') return p[1] === 'results' ? renderLeadResults() : renderLeads();
+    if (p[0] === 'texts') return p[1] ? renderTextThread(decodeURIComponent(p[1])) : renderTexts();
     if (p[0] === 'pj' && p[1]) { // from the photo app's upload email: the job that uses this photo folder
       const pid = decodeURIComponent(p[1]);
       const j = (S.jobs || []).filter((x) => x.photoJobId === pid).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0];
