@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.0.2';
+  const APP_VERSION = '3.0.3';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -4454,7 +4454,7 @@
   // Any note or contact saved here counts as contacting the lead (no more "not contacted yet").
   function openLeadLog(l, done) {
     const m = openModal('Contacted / note · ' + l.name, '<form id="llform">' +
-      '<div class="f"><span>What happened</span><div class="chips">' + LOG_KINDS.filter((x) => x[0] !== 'note').map(([k, t]) => '<button type="button" class="chip" data-lk="' + k + '">' + t + '</button>').join('') + '</div></div>' +
+      '<div class="f"><span>What happened <span class="hint">pick one or more</span></span><div class="chips">' + LOG_KINDS.filter((x) => x[0] !== 'note').map(([k, t]) => '<button type="button" class="chip" data-lk="' + k + '">' + t + '</button>').join('') + '</div></div>' +
       '<div class="f" style="margin-top:10px"><span>Did you send one of the 4 messages? <span class="hint">sets the next follow-up for you</span></span><div class="chips">' +
         [1, 2, 3, 4].map((n) => '<button type="button" class="chip" data-lm="' + n + '">Message ' + n + (n <= (Number(l.msgs) || 0) ? ' ✓' : '') + '</button>').join('') + '</div></div>' +
       '<label class="f" style="margin-top:10px">Note<textarea name="note" rows="3" placeholder="e.g. Texted, he’ll send photos tonight. Wants a quote for the garage attic too."></textarea></label>' +
@@ -4463,13 +4463,15 @@
       '<div class="f" style="margin-top:10px"><span>Next follow-up</span>' + followChips(l.followUp) + '</div>' +
       '<p class="err" id="llerr"></p><div class="row"><button class="btn primary">Save</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
     const f = $('#llform', m);
-    let kind = '', msg = 0;
+    const kinds = []; // more than one can be picked (e.g. Called – no answer + Texted)
+    let msg = 0;
     const fu = bindFollowChips(m);
     const contacted = () => { if (f.stage.value === 'new') f.stage.value = 'contacted'; };
     $$('[data-lk]', m).forEach((b) => { b.onclick = () => {
-      kind = kind === b.dataset.lk ? '' : b.dataset.lk;
-      $$('[data-lk]', m).forEach((x) => x.classList.toggle('on', x.dataset.lk === kind));
-      if (kind) contacted();
+      const k = b.dataset.lk, i = kinds.indexOf(k);
+      if (i >= 0) kinds.splice(i, 1); else kinds.push(k);
+      b.classList.toggle('on', i < 0);
+      if (kinds.length) contacted();
     }; });
     $$('[data-lm]', m).forEach((b) => { b.onclick = () => {
       msg = msg === Number(b.dataset.lm) ? 0 : Number(b.dataset.lm);
@@ -4483,10 +4485,12 @@
     f.onsubmit = async (e) => {
       e.preventDefault();
       const note = f.note.value.trim();
-      const label = (LOG_KINDS.find((x) => x[0] === kind) || [])[1] || '';
+      // In the order of the list, e.g. "Called – no answer + Texted".
+      const picked = LOG_KINDS.filter((x) => kinds.indexOf(x[0]) >= 0);
+      const label = picked.map((x) => x[1]).join(' + ');
       const parts = [label, msg ? 'Sent message ' + msg : '', note].filter(Boolean);
       const change = { stage: f.stage.value, owner: f.owner.value, followUp: fu() || '' };
-      if (parts.length) { change.log = { kind: kind || (msg ? 'message' : 'note'), text: parts.join(' — ') }; change.contact = true; }
+      if (parts.length) { change.log = { kind: picked.map((x) => x[0]).join('+') || (msg ? 'message' : 'note'), text: parts.join(' — ') }; change.contact = true; }
       if (msg) change.msgs = Math.max(Number(l.msgs) || 0, msg);
       const b = f.querySelector('button.primary'); b.disabled = true; b.textContent = 'Saving…';
       try { await saveLead(l, change); closeModal(); toast('Saved'); done(); }
