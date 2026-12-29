@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.2.2';
+  const APP_VERSION = '3.2.3';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2193,7 +2193,10 @@
     return ag;
   }
 
-  function docStatus(id) {
+  let lastDocs = null; // the documents section on screen (redrawn when the customer's texts arrive)
+  // Was the signing link texted to the customer? (an outgoing text that has the link in it)
+  const linkTexted = (c, id) => !!(c && id && (S.texts[c.id] || []).some((t) => t.dir === 'out' && String(t.text || t.body || '').indexOf(id) >= 0));
+  function docStatus(id, c) {
     const r = id && S.signRecs[id];
     if (!id) return { state: 'none', text: 'Not sent yet' };
     if (!r) return { state: S.signAt ? 'missing' : 'loading', text: S.signAt ? 'Not found in the signing app (deleted there?)' : 'Checking…' };
@@ -2203,7 +2206,10 @@
     if (r.expiresAt && Date.now() > r.expiresAt) return { state: 'off', text: 'Expired unsigned · the price was good until ' + d(r.expiresAt), rec: r };
     const dl = (r.holdUntil ? (Date.now() < r.holdUntil ? ' · dates held until ' + d(r.holdUntil) : ' · date hold ended') : '') +
       (r.expiresAt ? ' · price good until ' + new Date(r.expiresAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '');
-    return { state: 'sent', text: 'Sent ' + d(r.createdAt) + (r.emailedAt ? ' · emailed' : '') + ' · ' + (r.opens ? 'opened ' + r.opens + '× (last ' + ago(new Date(r.lastOpenedAt || r.openedAt).toISOString()) + ')' : 'not opened yet') + dl, rec: r };
+    const texted = linkTexted(c, r.id);
+    // Made but never emailed or texted (e.g. no email saved): say so, instead of "Sent".
+    if (!r.emailedAt && !texted && !r.opens) return { state: 'sent', unsent: true, text: 'Ready to sign · made ' + d(r.createdAt) + ' · not sent to the customer yet — text, email or copy the link' + dl, rec: r };
+    return { state: 'sent', text: 'Sent ' + d(r.createdAt) + [r.emailedAt ? ' · emailed' : '', texted ? ' · texted' : ''].join('') + ' · ' + (r.opens ? 'opened ' + r.opens + '× (last ' + ago(new Date(r.lastOpenedAt || r.openedAt).toISOString()) + ')' : 'not opened yet') + dl, rec: r };
   }
 
   function docsSectionHtml() {
@@ -2222,11 +2228,14 @@
     const box = $('#docs-body'); if (!box || !j) return;
     const props = (S.proposals[c.id] || []).filter((p) => p.jobId === j.id);
     const last = props[0];
-    const ag = docStatus(j.agreementId), rp = docStatus(j.reportId);
+    lastDocs = { c, j };
+    const ag = docStatus(j.agreementId, c), rp = docStatus(j.reportId, c);
     const row = (title, status, btns) => '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + title + '</div><div class="doc-s' + (status.state === 'signed' ? ' ok' : '') + '">' + esc(status.text) + '</div></div><div class="doc-b">' + btns + '</div></div>';
     const signBtns = (st, kind) => {
       if (st.state === 'signed') return '<a class="btn" href="' + esc(st.rec.signedUrl) + '" target="_blank" rel="noopener">View signed PDF</a>';
-      if (st.state === 'sent') return '<button type="button" class="btn" data-doc="open" data-kind="' + kind + '">Sign on this phone</button><button type="button" class="btn" data-doc="copy" data-kind="' + kind + '">Copy link</button>' +
+      if (st.state === 'sent') return '<button type="button" class="btn" data-doc="open" data-kind="' + kind + '">Sign on this phone</button>' +
+        (smsNumber(c) ? '<button type="button" class="btn' + (st.unsent ? ' primary' : '') + '" data-doc="text" data-kind="' + kind + '">Text link</button>' : '') +
+        '<button type="button" class="btn" data-doc="copy" data-kind="' + kind + '">Copy link</button>' +
         (c.email ? '<button type="button" class="btn" data-doc="email" data-kind="' + kind + '">Email link</button>' : '') +
         (kind === 'agreement' ? '<button type="button" class="btn" data-doc="update" data-kind="agreement" title="Rebuilds it from the job (price, discounts, scope, dates). Same link, no new email.">Update it (same link)</button>' : '') +
         '<button type="button" class="btn link" data-doc="new" data-kind="' + kind + '">Make a new one</button>' +
@@ -2322,6 +2331,7 @@
     if (what === 'revmail') return openCompose(c, j, { template: 'review', onSent: () => drawDocs(c, j) });
     if (what === 'copy') { const l = signLinkOf(id); try { await navigator.clipboard.writeText(l); toast('Link copied'); } catch (e) { prompt('Copy this link:', l); } return; }
     if (what === 'open') { window.open(signLinkOf(id), '_blank', 'noopener'); return; }
+    if (what === 'text') return textSignLink(c, j, kind, id);
     if (what === 'email') {
       if (!confirm('Email the signing link to ' + c.email + ' again?')) return;
       try { const em = await sapi('emailLink', { id }); if (em.agreement) S.signRecs[id] = em.agreement; toast('Signing link emailed to ' + c.email); drawDocs(c, j); } catch (e) { toast(e.message, { bad: true }); }
@@ -2346,10 +2356,19 @@
       const ag = await createSignDoc(c, j, 'agreement', built, { payAfter: !choice || choice.after, dl: choice && choice.dl });
       noteLater(c.id, j.id, 'doc', 'Service agreement sent to sign' + (c.email ? ' (emailed to ' + c.email + (choice && choice.pay ? ', with the deposit payment link' : '') + ')' : '') + (choice && !choice.after ? ' · no Pay Now after signing' : ''));
       if (c.email) { await emailAgreement(c, j, ag.id, choice && choice.pay); toast('Agreement emailed to ' + c.email + (choice && choice.pay ? ' with the deposit link' : '')); if ($('#pay-body')) drawPays(c, j); }
-      else toast('Agreement ready — no email saved, so copy the link or tap “Sign on this phone”.');
+      else if (smsNumber(c)) { toast('Agreement ready — no email saved, so text the link.'); drawDocs(c, j); textSignLink(c, j, 'agreement', ag.id); return; }
+      else toast('Agreement ready — no email or phone saved, so copy the link or tap “Sign on this phone”.');
       drawDocs(c, j); // the new agreement is already known, so there's no need to reload every agreement
     } catch (e) { toast(e.message, { bad: true }); }
     finally { btn.disabled = false; btn.textContent = label; }
+  }
+
+  // Text the signing link (service agreement or completion report): the message opens ready to change, then send.
+  function textSignLink(c, j, kind, id) {
+    const what = kind === 'report' ? 'completion report' : 'service agreement';
+    const text = 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Here is the link to review and sign your ' + what + ' on your phone: ' + signLinkOf(id);
+    return openTexter(c, j, '', { label: kind === 'report' ? 'Completion report signing link' : 'Agreement signing link', text,
+      onSent: () => { setTimeout(() => { delete S.fetchedAt['tx:' + c.id]; loadTexts(c, true); if ($('#docs-body')) drawDocs(c, j); }, 1200); } });
   }
 
   // A service agreement still waiting for a signature: rebuild it from the job as it is now and put it behind the SAME link,
@@ -3710,7 +3729,10 @@
     };
     if (S.texts[c.id]) draw(S.texts[c.id]);
     if (S.texts[c.id] && !force && isFresh('tx:' + c.id)) return;
-    try { const r = await api('texts', { customerId: c.id }); S.texts[c.id] = r.texts; S.fetchedAt['tx:' + c.id] = Date.now(); draw(r.texts); } catch (e) { if (!S.texts[c.id]) draw([]); }
+    try {
+      const r = await api('texts', { customerId: c.id }); S.texts[c.id] = r.texts; S.fetchedAt['tx:' + c.id] = Date.now(); draw(r.texts);
+      if (lastDocs && lastDocs.c.id === c.id && $('#docs-body')) drawDocs(lastDocs.c, lastDocs.j); // "texted" on the signing rows
+    } catch (e) { if (!S.texts[c.id]) draw([]); }
   }
 
   /* ---------------- Texts page: every conversation with the texting number ---------------- */
