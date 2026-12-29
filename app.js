@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.1.0';
+  const APP_VERSION = '3.2.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -781,7 +781,7 @@
     return '<div class="disc-head"><span>Discounts</span><span class="spacer"></span><button type="button" class="btn small-btn" id="disc-add">+ Add discount</button></div>' +
       (l.length ? '<ul class="disc-list">' + l.map((o, i) => '<li><span class="disc-name">' + esc(discLabel(o)) + '</span><span class="spacer"></span><b class="disc-amt" data-discamt="' + i + '">' + esc(minusMoney(discAmount(j, o))) + '</b>' +
         '<button type="button" class="btn link" data-discedit="' + i + '">Edit</button><button type="button" class="btn link danger-link" data-discrm="' + i + '">Remove</button></li>').join('') + '</ul>' +
-        '<div class="muted small">Taken off the total and the balance due, and listed on the completion report.</div>'
+        '<div class="muted small">Taken off the total and the balance due, and shown on the proposal, the service agreement and the completion report.</div>'
         : '<div class="muted small">A promotion or a reason (e.g. Veteran discount), by percent or by amount.</div>');
   }
   function bindDiscounts(c, j) {
@@ -810,6 +810,13 @@
         if (box) { box.innerHTML = discHtml(j); bindDiscounts(c, j); }
         jf.price.dispatchEvent(new Event('input'));
       } else renderCustomer(c.id, j.id);
+      // An agreement still waiting for a signature shows the old price: offer to update it behind the same link.
+      const ag = j.agreementId && S.signRecs[j.agreementId];
+      if (ag && ag.status === 'sent' && !(ag.expiresAt && Date.now() > ag.expiresAt) && !(jf && jf.dataset.dirty === '1')) {
+        setTimeout(() => {
+          if (confirm('The service agreement waiting for ' + c.name + ' still shows the old price.\n\nUpdate it now to ' + money(agreementTotal(j)) + '? The link stays the same, so the link in the emails already sent opens the new version. No new email is sent.')) updateAgreement(c, j, null, true);
+        }, 300);
+      }
       return true;
     } catch (e) {
       toast(e.message, { bad: true });
@@ -1979,7 +1986,8 @@
   }
 
   const fmtD = (s) => { const d = parseLocal(s); return d ? d.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: 'numeric' }) : 'To be scheduled'; };
-  const balanceOf = (j) => (j.price !== '' && j.price != null ? (Number(j.price) || 0) - (Number(j.deposit) || 0) : '');
+  // The price the service agreement quotes: the job price minus its discounts (change orders come later, on their own papers).
+  const agreementTotal = (j) => (j.price !== '' && j.price != null ? rnd2(Math.max(0, (Number(j.price) || 0) - discTotal(j))) : '');
 
   // Service agreement deadlines: the price is good for `days` days, the dates are held for `hours` hours (0 = none).
   function makeDeadlines(days, hours, remind) {
@@ -2002,8 +2010,15 @@
     w.y = Math.min(yLeft, w.y) - 6;
     w.heading('SCOPE OF WORK');
     w.text(j.scope || '-', { size: 10, lh: 13.5, after: 4 });
+    // Discounts: the regular price and each discount first, then the boxes with the price after the discounts.
+    const ds = discList(j).filter((o) => discAmount(j, o) > 0);
+    if (ds.length) {
+      w.heading('PRICE');
+      w.rows([['Contract Price', money(j.price) || '-']].concat(ds.map((o) => ['Discount - ' + discLabel(o), minusMoney(discAmount(j, o))])), w.M, w.W - 2 * w.M);
+    }
+    const agTotal = agreementTotal(j);
     w.ensure(56); w.y -= 8;
-    const boxes = [['Total Contract Price', money(j.price) || '-'], ['Deposit', money(j.deposit) || '$0'], ['Balance Due Upon Completion', money(balanceOf(j)) || '-']];
+    const boxes = [[ds.length ? 'Total Price After Discount' : 'Total Contract Price', money(agTotal) || '-'], ['Deposit', money(j.deposit) || '$0'], ['Balance Due Upon Completion', agTotal === '' ? '-' : money(rnd2(agTotal - (Number(j.deposit) || 0))) || '-']];
     const bw = (w.W - 2 * w.M - 16) / 3;
     boxes.forEach(([k, v], i) => {
       const x = w.M + i * (bw + 8);
@@ -2015,7 +2030,7 @@
     if (dl && (dl.priceUntil || dl.holdUntil)) {
       const t = [];
       if (dl.priceUntil) t.push('This price is valid if this agreement is signed by ' + dlDay(dl.priceUntil) + '.');
-      if (dl.holdUntil) t.push('The expected dates above are reserved until ' + dlWhen(dl.holdUntil) + ' (Central). After that, they may be given to another customer and new dates scheduled' + (dl.priceUntil ? '; the price stays valid until the date above' : '') + '.');
+      if (dl.holdUntil && Date.parse(dl.holdUntil) > Date.now()) t.push('The expected dates above are reserved until ' + dlWhen(dl.holdUntil) + ' (Central). After that, they may be given to another customer and new dates scheduled' + (dl.priceUntil ? '; the price stays valid until the date above' : '') + '.');
       w.text(t.join(' '), { font: w.F.bold, size: 9.5, lh: 12.5, after: 6 });
     }
     w.finePrint(st.agreementFinePrint);
@@ -2196,7 +2211,9 @@
     const signBtns = (st, kind) => {
       if (st.state === 'signed') return '<a class="btn" href="' + esc(st.rec.signedUrl) + '" target="_blank" rel="noopener">View signed PDF</a>';
       if (st.state === 'sent') return '<button type="button" class="btn" data-doc="open" data-kind="' + kind + '">Sign on this phone</button><button type="button" class="btn" data-doc="copy" data-kind="' + kind + '">Copy link</button>' +
-        (c.email ? '<button type="button" class="btn" data-doc="email" data-kind="' + kind + '">Email link</button>' : '') + '<button type="button" class="btn link" data-doc="new" data-kind="' + kind + '">Make a new one</button>' +
+        (c.email ? '<button type="button" class="btn" data-doc="email" data-kind="' + kind + '">Email link</button>' : '') +
+        (kind === 'agreement' ? '<button type="button" class="btn" data-doc="update" data-kind="agreement" title="Rebuilds it from the job (price, discounts, scope, dates). Same link, no new email.">Update it (same link)</button>' : '') +
+        '<button type="button" class="btn link" data-doc="new" data-kind="' + kind + '">Make a new one</button>' +
         '<button type="button" class="btn link danger-link" data-doc="cancel" data-kind="' + kind + '">Cancel</button>';
       if (st.state === 'loading') return '';
       return '<button type="button" class="btn" data-doc="preview" data-kind="' + kind + '">Preview PDF</button><button type="button" class="btn primary" data-doc="new" data-kind="' + kind + '">' + (kind === 'report' ? 'Prepare & send' : 'Send to sign') + '</button>';
@@ -2295,6 +2312,7 @@
       return;
     }
     if (kind === 'report') return openReport(c, j, what === 'preview');
+    if (what === 'update') return updateAgreement(c, j, btn);
     // agreement
     if (!j.price) { toast('Add the price on the job first (and save it).', { bad: true }); return; }
     if (!String(j.scope || '').trim()) { toast('Add the scope of work on the job first (and save it).', { bad: true }); return; }
@@ -2316,6 +2334,33 @@
       drawDocs(c, j); // the new agreement is already known, so there's no need to reload every agreement
     } catch (e) { toast(e.message, { bad: true }); }
     finally { btn.disabled = false; btn.textContent = label; }
+  }
+
+  // A service agreement still waiting for a signature: rebuild it from the job as it is now and put it behind the SAME link,
+  // so the link in the emails already sent opens the new version. No new email; the deadlines stay as they were.
+  async function updateAgreement(c, j, btn, asked) {
+    j = freshJob(j);
+    const r = j.agreementId && S.signRecs[j.agreementId];
+    if (!r || r.status !== 'sent') { toast('There is no service agreement waiting for a signature.', { bad: true }); return false; }
+    if (r.expiresAt && Date.now() > r.expiresAt) { toast('This agreement already expired. Tap “Make a new one”.', { bad: true }); return false; }
+    if (!j.price) { toast('Add the price on the job first (and save it).', { bad: true }); return false; }
+    if (!String(j.scope || '').trim()) { toast('Add the scope of work on the job first (and save it).', { bad: true }); return false; }
+    const jf = $('#jform'); if (jf && jf.dataset.dirty === '1') { toast('Save the job first, so the agreement has the right details.', { bad: true }); return false; }
+    if (!asked && !confirm('Update the service agreement waiting for ' + c.name + '?\n\nIt is rebuilt from the job as it is now (price, discounts, scope, dates): total ' + money(agreementTotal(j)) + '.\n\nThe link stays the same, so the link in the emails already sent opens the new version. No new email is sent.')) return false;
+    if (!(await ensureMySig())) return false;
+    const label = btn ? btn.textContent : ''; if (btn) { btn.disabled = true; btn.textContent = 'Updating…'; }
+    try {
+      const dl = { sentAt: j.agreementSent || '', priceUntil: r.expiresAt ? new Date(r.expiresAt).toISOString() : '', holdUntil: r.holdUntil ? new Date(r.holdUntil).toISOString() : '' };
+      const built = await buildAgreement(c, j, dl);
+      const x = await sapi('replace', { id: r.id, pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields, reason: 'updated from the CRM' }, 90000);
+      if (x.agreement) S.signRecs[r.id] = x.agreement;
+      const ds = discList(j).filter((o) => discAmount(j, o) > 0);
+      noteLater(c.id, j.id, 'doc', 'Service agreement updated (same link, no new email) · total ' + money(agreementTotal(j)) + (ds.length ? ' after ' + ds.map(discLabel).join(', ') : ''));
+      toast('Agreement updated — the same link now shows ' + money(agreementTotal(j)));
+      if ($('#docs-body')) drawDocs(c, j);
+      return true;
+    } catch (e) { toast(e.message, { bad: true }); return false; }
+    finally { if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; } }
   }
 
   async function openReport(c, j, previewOnly) {
@@ -2578,8 +2623,13 @@
           inspPics.slice(0, 6).map((p) => '<img alt="" data-tid="' + esc(p.id) + '"' + (thumbsCache.get(p.id) ? ' src="' + thumbsCache.get(p.id) + '"' : '') + '>').join('') + '</div>' +
           '<span class="pv-btn navy">See all your photos</span>' +
           '<p class="small muted" style="margin:6px 0 0">This is your personal photo page. We use the same link to add photos during the work and after it is finished, so you can follow every step.' + (inspPics.length > 6 ? ' (The email shows 6 photos; the link has all ' + inspPics.length + '.)' : '') + '</p></div>' : '') +
-        (pr > 0 ? '<div class="pv-price"><div class="row"><b>Total Project Price</b><span class="spacer"></span><b class="pv-total">' + esc(money(pr)) + '</b></div>' +
-          (dp > 0 ? '<div class="row small muted"><span>Deposit</span><span class="spacer"></span><span>' + esc(money(dp)) + '</span></div><div class="row small muted"><span>Balance due upon completion</span><span class="spacer"></span><span>' + esc(money(pr - dp)) + '</span></div>' : '') + '</div>'
+        (pr > 0 ? (() => { // the job's discounts, taken off the price typed here (like the email does)
+          const jj = Object.assign({}, j, { price: pr }), ds = discList(jj).filter((o) => discAmount(jj, o) > 0), tot = agreementTotal(jj);
+          return '<div class="pv-price">' + (ds.length ? '<div class="row small muted"><span>Project Price</span><span class="spacer"></span><s>' + esc(money(pr)) + '</s></div>' +
+            ds.map((o) => '<div class="row small pv-disc"><b>' + esc(discLabel(o)) + '</b><span class="spacer"></span><b>' + esc(minusMoney(discAmount(jj, o))) + '</b></div>').join('') : '') +
+            '<div class="row"><b>' + (ds.length ? 'Your Price' : 'Total Project Price') + '</b><span class="spacer"></span><b class="pv-total">' + esc(money(tot)) + '</b></div>' +
+            (dp > 0 ? '<div class="row small muted"><span>Deposit</span><span class="spacer"></span><span>' + esc(money(dp)) + '</span></div><div class="row small muted"><span>Balance due upon completion</span><span class="spacer"></span><span>' + esc(money(rnd2(tot - dp))) + '</span></div>' : '') + '</div>';
+        })()
           : '<div class="pv-price muted small">Add the price on the left and it shows here, above the Approve &amp; Sign button.</div>') +
         (f.sign.checked ? '<div class="pv-sign"><b>Ready to move forward?</b><div class="small muted">Tap below to review your service agreement, initial each page and sign on your phone.</div><span class="pv-btn">APPROVE &amp; SIGN</span></div>' : '') +
         (f.paynow.checked ? (dp > 0 ? '<div class="pv-pay"><b>Deposit: ' + esc(money(dp)) + '</b><div class="small muted">Pay by card, or by Zelle or check with no card fee.</div><span class="pv-btn navy">PAY NOW</span></div>'
