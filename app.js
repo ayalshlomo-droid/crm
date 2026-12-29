@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.2.1';
+  const APP_VERSION = '3.2.2';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -206,9 +206,20 @@
       return !!(c && c.user);
     } catch (e) { return false; }
   }
+  // The background reload updates the records already on screen (the open job card keeps pointing at the same object),
+  // and never puts back an older copy over one saved here after the list was read.
+  function mergeList(oldList, fresh) {
+    const byId = new Map((oldList || []).map((x) => [x.id, x]));
+    return (fresh || []).map((n) => {
+      const o = byId.get(n.id);
+      if (!o) return n;
+      if (o.updatedAt && n.updatedAt && String(n.updatedAt) < String(o.updatedAt)) return o;
+      return Object.assign(o, n);
+    });
+  }
   async function refresh(quiet) {
     const out = await api('bootstrap');
-    S.user = out.user; S.users = out.users; S.customers = out.customers; S.jobs = out.jobs; S.settings = out.settings || S.settings; if (out.mySignature !== undefined) S.mySig = out.mySignature; S.texting = out.texting || { on: false }; S.loadedAt = Date.now();
+    S.user = out.user; S.users = out.users; S.customers = mergeList(S.customers, out.customers); S.jobs = mergeList(S.jobs, out.jobs); S.settings = out.settings || S.settings; if (out.mySignature !== undefined) S.mySig = out.mySignature; S.texting = out.texting || { on: false }; S.loadedAt = Date.now();
     saveCache();
     if (!quiet || !isEditing()) render();
     if (!S.leadsAt || Date.now() - S.leadsAt > 120000) loadLeads().catch(() => {}); // the "Leads" count in the menu
@@ -709,7 +720,11 @@
         const btn = $('#jsave'); btn.disabled = true; btn.textContent = 'Saving…';
         try {
           const out = await api('saveJob', { job });
-          Object.assign(cur, out.job); saveCache();
+          Object.assign(cur, out.job);
+          // The list may have been reloaded in the background while typing: put the saved job into the list on screen too.
+          const live = (S.jobs || []).find((x) => x.id === cur.id);
+          if (live && live !== cur) Object.assign(live, out.job); else if (!live) S.jobs.push(cur);
+          saveCache();
           syncSchedule(cur);
           jf.dataset.dirty = '';
           toast('Job saved');
