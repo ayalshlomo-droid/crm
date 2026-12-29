@@ -80,14 +80,14 @@
       '<div class="amount">' + money(p.amount) + '</div><p class="muted">Choose how you’d like to pay:</p></div>';
     if (p.card) html += '<div class="card"><h2>Pay by card</h2><p class="muted">Credit or debit card, Apple Pay or Google Pay, on Square’s secure page.</p>' +
       '<a class="btn card-pay" id="cardpay" href="' + esc(p.card) + '">Pay ' + money(p.amount) + ' by card</a></div>';
-    if (d.zelle && d.zelle.tag) html += '<div class="card"><h2>Pay by Zelle <span class="tag">No fee</span></h2>' +
+    if (d.zelle && d.zelle.tag) html += '<div class="card"><h2>Pay by Zelle</h2>' +
       '<p class="muted">Open your bank’s app, choose Zelle, and send to:</p>' +
       '<div class="row"><div><div class="k">Zelle tag</div><div class="v">' + esc(d.zelle.tag) + '</div></div><button class="copy" data-copy="' + esc(d.zelle.tag) + '">Copy</button></div>' +
       '<div class="row"><div><div class="k">Amount</div><div class="v">' + money(p.amount) + '</div></div><button class="copy" data-copy="' + esc(String(p.amount)) + '">Copy</button></div>' +
       '<div class="row"><div><div class="k">Memo</div><div class="v" style="font-size:15px">' + esc(memo) + '</div></div><button class="copy" data-copy="' + esc(memo) + '">Copy</button></div>' +
       (d.zelle.name ? '<div class="warn">Before you send, make sure the name shows <b>' + esc(d.zelle.name) + '</b>.</div>' : '') +
       '<p class="muted" style="text-align:center;margin:14px 0 0">Or scan this code in your bank’s app:</p><img class="qr" src="brand/zelle-qr.png" alt="Zelle QR code for Attic Safe"></div>';
-    if (d.checkTo) html += '<div class="card"><h2>Pay by check <span class="tag">No fee</span></h2><p class="muted">Make the check payable to <b>' + esc(d.checkTo) + '</b> and hand it to us at the job.</p></div>';
+    if (d.checkTo) html += '<div class="card"><h2>Pay by check</h2><p class="muted">Make the check payable to <b>' + esc(d.checkTo) + '</b> and hand it to us at the job.</p></div>';
     show(html + foot);
     Array.prototype.forEach.call(document.querySelectorAll('[data-copy]'), function (b) {
       b.onclick = function () {

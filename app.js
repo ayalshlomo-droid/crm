@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.2.3';
+  const APP_VERSION = '3.2.4';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -2667,7 +2667,7 @@
         })()
           : '<div class="pv-price muted small">Add the price on the left and it shows here, above the Approve &amp; Sign button.</div>') +
         (f.sign.checked ? '<div class="pv-sign"><b>Ready to move forward?</b><div class="small muted">Tap below to review your service agreement, initial each page and sign on your phone.</div><span class="pv-btn">APPROVE &amp; SIGN</span></div>' : '') +
-        (f.paynow.checked ? (dp > 0 ? '<div class="pv-pay"><b>Deposit: ' + esc(money(dp)) + '</b><div class="small muted">Pay by card, or by Zelle or check with no card fee.</div><span class="pv-btn navy">PAY NOW</span></div>'
+        (f.paynow.checked ? (dp > 0 ? '<div class="pv-pay"><b>Deposit: ' + esc(money(dp)) + '</b><div class="small muted">Pay by card, Zelle or check.</div><span class="pv-btn navy">PAY NOW</span></div>'
           : '<div class="pv-price muted small">Add the deposit on the left for the Pay now button.</div>') : '') +
         '<h3 class="pv-h">Why Choose Attic Safe?</h3><p>' + esc(st.whyText) + '</p><p><a href="' + esc(st.reviewsUrl) + '" target="_blank" rel="noopener">Read our customer reviews and see why homeowners trust us</a><br><a href="' + esc(st.processUrl) + '" target="_blank" rel="noopener">See our work process and how we approach attic restoration projects</a></p>' +
         (f.fin.checked ? '<h3 class="pv-h">Financing Available</h3><p>' + esc(st.financingText) + '<br><a href="' + esc(st.financingUrl) + '" target="_blank" rel="noopener">Complete our financing application</a></p>' : '') +
