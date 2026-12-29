@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Backup card · Attic Safe</title>
+<meta name="theme-color" content="#003e60">
+<meta name="robots" content="noindex">
+<link rel="icon" href="icons/crm-192.png">
+<script src="config.js"></script>
+<style>
+  :root { --navy: #003e60; --green: #78bc61; --muted: #55636f; --line: #dde3e8; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #f3f6f8; color: #14212b; }
+  main { max-width: 520px; margin: 0 auto; padding: 22px 16px 40px; }
+  .logo { display: block; width: 150px; height: auto; margin: 4px auto 18px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 18px; margin: 0 0 14px; }
+  h1 { margin: 0 0 6px; font-size: 21px; color: var(--navy); }
+  .muted { color: var(--muted); font-size: 15px; line-height: 1.45; margin: 0 0 8px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 4px; font-size: 15px; }
+  td { padding: 8px 0; border-top: 1px solid #eef1f4; }
+  td:last-child { text-align: right; font-weight: 700; }
+  label.f { display: block; font-size: 14px; font-weight: 700; color: var(--navy); margin: 12px 0 0; }
+  label.f input { display: block; width: 100%; margin-top: 6px; min-height: 48px; border: 1px solid #c9d2d9; border-radius: 10px; padding: 0 12px; font: inherit; font-size: 17px; }
+  #card-container { margin-top: 14px; min-height: 90px; }
+  .consent { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0 4px; font-size: 14px; line-height: 1.45; color: #2b3a45; }
+  .consent input { width: 22px; height: 22px; flex-shrink: 0; margin-top: 1px; }
+  .btn { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 54px; border-radius: 12px; border: 0; font: inherit; font-size: 17px; font-weight: 800; background: var(--navy); color: #fff; margin-top: 14px; cursor: pointer; }
+  .btn:disabled { opacity: .55; }
+  .err { color: #b3261e; font-weight: 600; font-size: 15px; min-height: 1em; margin: 10px 0 0; }
+  .ok { text-align: center; }
+  .ok .check { width: 64px; height: 64px; border-radius: 50%; background: var(--green); color: #fff; display: flex; align-items: center; justify-content: center; margin: 4px auto 12px; font-size: 34px; font-weight: 800; }
+  .test { background: #fff3cd; border: 1px solid #f0d68a; color: #6b5200; border-radius: 10px; padding: 8px 12px; font-size: 13px; margin: 0 0 12px; text-align: center; }
+  .lock { font-size: 13px; color: var(--muted); text-align: center; margin-top: 12px; }
+  .foot { text-align: center; font-size: 14px; color: var(--muted); margin-top: 18px; }
+  .foot a { color: var(--navy); font-weight: 700; }
+</style>
+</head>
+<body>
+<main id="app"><img class="logo" src="brand/logo.png" alt="Attic Safe"><div class="card"><p class="muted">Loading…</p></div></main>
+<script>
+(function () {
+  var app = document.getElementById('app');
+  var api = window.CRM_CONFIG && window.CRM_CONFIG.API_URL;
+  var t = (location.hash || '').replace(/^#/, '');
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var money = function (v) { var n = Number(v) || 0; return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+  var day = function (s) { if (!s) return ''; var p = String(s).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
+  var LOGO = '<img class="logo" src="brand/logo.png" alt="Attic Safe">';
+  function show(inner, foot) { app.innerHTML = LOGO + inner + (foot || ''); }
+  function call(data) {
+    return fetch(api, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(data) }).then(function (r) { return r.json(); });
+  }
+  function done(card, info) {
+    show('<div class="card ok"><div class="check">✓</div><h1>Backup card saved</h1><p class="muted">' + esc(card.brand) + ' ending in <b>' + esc(card.last4) + '</b> is on file with Square. ' +
+      'It will be charged only if a check from your payment plan is returned and not replaced within 5 days of our notice.</p><p class="muted">Thank you!</p></div>',
+      '<p class="foot">Questions? Call <a href="tel:' + esc((info.phone || '').replace(/[^\d+]/g, '')) + '">' + esc(info.phone || '') + '</a></p>');
+  }
+  if (!api || !t) { show('<div class="card"><h1>This link is not complete</h1><p class="muted">Please use the full link we sent you.</p></div>'); return; }
+  call({ action: 'cardInfo', t: t }).then(function (info) {
+    if (!info.ok) { show('<div class="card"><h1>This link is no longer active</h1><p class="muted">Please contact Attic Safe for a new link.</p></div>'); return; }
+    if (info.card) { done(info.card, info); return; }
+    var rows = (info.checks || []).map(function (c, i) { return '<tr><td>Check ' + (i + 1) + (c.date ? ' · ' + esc(day(c.date)) : '') + '</td><td>' + money(c.amount) + '</td></tr>'; }).join('');
+    if (!info.ready) { show('<div class="card"><h1>Almost ready</h1><p class="muted">This page isn’t ready yet. Please try again a bit later or call us.</p></div>'); return; }
+    show((info.test ? '<div class="test">TEST mode — use a Square test card. No real card is saved.</div>' : '') +
+      '<div class="card"><h1>Backup card for your payment plan</h1>' +
+      '<p class="muted">Hi ' + esc(info.first) + ', your plan is paid with post-dated checks. This card is kept on file with Square only as a backup.</p>' +
+      (rows ? '<table>' + rows + '</table>' : '') +
+      '<label class="f">Name on card<input id="cname" autocomplete="cc-name"></label>' +
+      '<div id="card-container"></div>' +
+      '<label class="consent"><input type="checkbox" id="consent"><span>I authorize Attic Safe to keep this card on file with Square and to charge it <b>only</b> if a scheduled post-dated check from my payment plan is returned unpaid and is not replaced within five (5) calendar days after notice. Each charge will be only the unpaid installment plus any returned-check fee permitted by Texas law.</span></label>' +
+      '<p class="err" id="err"></p><button class="btn" id="save" disabled>Save backup card</button>' +
+      '<p class="lock">🔒 Your card goes straight to Square. Attic Safe never sees the full card number.</p></div>',
+      '<p class="foot">Questions? Call <a href="tel:' + esc((info.phone || '').replace(/[^\d+]/g, '')) + '">' + esc(info.phone || '') + '</a></p>');
+    var s = document.createElement('script');
+    s.src = info.env === 'production' ? 'https://web.squarecdn.com/v1/square.js' : 'https://sandbox.web.squarecdn.com/v1/square.js';
+    s.onerror = function () { document.getElementById('err').textContent = 'The card form couldn’t load. Check your connection and reload the page.'; };
+    s.onload = function () { start(info).catch(function (e) { document.getElementById('err').textContent = 'The card form couldn’t start: ' + (e && e.message || e); }); };
+    document.head.appendChild(s);
+  }).catch(function () { show('<div class="card"><h1>No connection</h1><p class="muted">Check your signal and reload this page.</p></div>'); });
+
+  function start(info) {
+    var payments = window.Square.payments(info.appId, info.locationId);
+    return payments.card().then(function (card) {
+      return card.attach('#card-container').then(function () {
+        var btn = document.getElementById('save'), err = document.getElementById('err');
+        btn.disabled = false;
+        btn.onclick = function () {
+          err.textContent = '';
+          var name = document.getElementById('cname').value.trim();
+          if (name.length < 2) { err.textContent = 'Enter the name on the card.'; return; }
+          if (!document.getElementById('consent').checked) { err.textContent = 'Please tick the box to authorize the backup card.'; return; }
+          btn.disabled = true; btn.textContent = 'Saving…';
+          var parts = name.split(/\s+/);
+          card.tokenize().then(function (res) {
+            if (res.status !== 'OK') throw new Error((res.errors && res.errors[0] && res.errors[0].message) || 'Check the card details.');
+            var zip = res.details && res.details.billing && res.details.billing.postalCode || '';
+            // Square's check that the cardholder is real (may show a bank step); saving works without it if it isn't available.
+            return payments.verifyBuyer(res.token, { intent: 'STORE', billingContact: { givenName: parts[0], familyName: parts.slice(1).join(' ') } })
+              .then(function (v) { return { token: res.token, ver: v && v.token || '', zip: zip }; }, function () { return { token: res.token, ver: '', zip: zip }; });
+          }).then(function (x) {
+            return call({ action: 'cardSave', t: t, sourceId: x.token, verificationToken: x.ver, zip: x.zip, name: name, consent: true, device: navigator.userAgent.slice(0, 200) });
+          }).then(function (out) {
+            if (!out.ok) throw new Error(out.message || 'The card could not be saved.');
+            done(out.card, info);
+          }).catch(function (e) { err.textContent = e && e.message || String(e); btn.disabled = false; btn.textContent = 'Save backup card'; });
+        };
+      });
+    });
+  }
+})();
+</script>
+</body>
+</html>

@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.0.3';
+  const APP_VERSION = '3.1.0';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -658,6 +658,7 @@
         (cur && cur.stage !== 'lost' ? workDaysHtml(cur) : '') +
         (cur ? docsSectionHtml() : '') +
         (cur && cur.stage !== 'lost' ? '<section class="card" id="pay-card"><div class="row"><h2>Payments</h2><span class="spacer"></span><span id="pay-mode"></span></div><div id="pay-body" style="margin-top:10px"><div class="muted small">Loading…</div></div></section>' : '') +
+        (cur && cur.stage !== 'lost' ? '<section class="card" id="plan-card"><div class="row"><h2>Payment plan</h2><span class="muted small">0% in-house · post-dated checks</span></div><div id="plan-body" style="margin-top:10px"></div></section>' : '') +
         (cur ? photoSectionHtml(cur) : '') +
         '<section class="card"><div class="row"><h2>Emails</h2><span class="muted small">with this customer, from atticsafe@gmail.com</span><span class="spacer"></span><button type="button" class="btn" id="cemail2">Write email</button></div>' +
           '<div id="emails" style="margin-top:12px"><div class="muted small">Loading…</div></div></section>' +
@@ -1821,6 +1822,21 @@
           delete S.activity[j.customerId];
           toast((custById(j.customerId) || {}).name + ' signed the agreement ✓');
         }
+        // The payment plan agreement.
+        const pl = planOf(j), pr = pl && pl.signId && map[pl.signId];
+        if (pr && pr.status === 'signed' && !pl.signedAt && !pl._marking) {
+          pl._marking = true; // two checks at once must not add the note twice
+          const np = Object.assign({}, pl, { signedAt: new Date(pr.signedAt || Date.now()).toISOString(), signedName: pr.signedName || '' });
+          delete np._marking;
+          try {
+            const out = await api('saveJob', { job: { id: j.id, customerId: j.customerId, plan: np }, quiet: true });
+            Object.assign(j, out.job); saveCache();
+            delete S.activity[j.customerId]; // the server wrote the "signed" note
+            if ($('#tl') && location.hash.indexOf(j.customerId) >= 0) loadTimeline(j.customerId);
+            toast((custById(j.customerId) || {}).name + ' signed the payment plan ✓');
+            if ($('#plan-body') && location.hash.indexOf(j.customerId) >= 0) drawPlan(custById(j.customerId), j);
+          } catch (e) { delete pl._marking; /* tried again next time */ }
+        }
         const cos = coList(j), newly = [];
         cos.forEach((o) => { const r = map[o.id]; if (r && r.status === 'signed' && !o.signedAt) { o.signedAt = new Date(r.signedAt || Date.now()).toISOString(); o.signedName = r.signedName || ''; newly.push(o); } });
         if (newly.length) {
@@ -2049,7 +2065,11 @@
     w.rows((cos.length || dl.length ? [['Original Contract Price', money(j.price) || '$0']] : [])
       .concat(cos.length ? [['Change Orders', plusMoney(coAdded(j))]] : [])
       .concat(dl.map((o) => ['Discount - ' + discLabel(o), minusMoney(discAmount(j, o))]))
-      .concat([['Total Project Cost', money(totalOf(j)) || '-'], ['Deposit Previously Paid', money(j.deposit) || '$0'], ['Balance Paid Today', money(finalBalance(j)) || '-']]), w.M, w.W - 2 * w.M);
+      .concat(planOf(j) ? (() => { // On a payment plan: the down payment, then the post-dated checks instead of "paid today".
+        const p = planOf(j), rest = r2(totalOf(j) - moneyNum(p.down));
+        return [['Total Project Cost', money(totalOf(j)) || '-'], ['Down Payment', money(p.down) || '$0'],
+          ['Remaining on Payment Plan (0%)', money(rest) + ' in ' + p.checks.length + ' post-dated check' + (p.checks.length > 1 ? 's' : '') + ': ' + p.checks.map((x) => money(x.amount) + (x.date ? ' on ' + fmtD(x.date) : '')).join(', ')]];
+      })() : [['Total Project Cost', money(totalOf(j)) || '-'], ['Deposit Previously Paid', money(j.deposit) || '$0'], ['Balance Paid Today', money(finalBalance(j)) || '-']]), w.M, w.W - 2 * w.M);
     w.y -= 6;
     w.finePrint(st.reportFinePrint);
     const fields = w.signatures(S.user);
@@ -2723,7 +2743,7 @@
     return S.sqStatus;
   }
   async function loadPays(c, j) {
-    drawPays(c, j);
+    drawPays(c, j); drawPlan(c, j);
     try {
       const r = await api('checkPayments', { customerId: c.id }); // asks Square about open card links, then lists this customer's payments
       S.pays[c.id] = r.payments || [];
@@ -2733,7 +2753,7 @@
         r.changed.forEach((p) => toast('✓ ' + (KIND_NAME[p.kind] || 'Payment') + ' ' + money(p.amount) + ' paid by card'));
       }
     } catch (e) { if (!S.pays[c.id]) S.pays[c.id] = []; }
-    if (location.hash.indexOf('/c/' + c.id) >= 0) drawPays(c, j);
+    if (location.hash.indexOf('/c/' + c.id) >= 0) { drawPays(c, j); drawPlan(c, j); }
     squareStatus().then(() => { if (location.hash.indexOf('/c/' + c.id) >= 0) drawPays(c, j); });
   }
   function drawPays(c, j) {
@@ -2785,6 +2805,348 @@
       };
     });
   }
+  /* ---------------- Payment plan: 0% in-house, down payment + post-dated checks, backup card on file in Square ----------------
+     job.plan (saved with saveJob): down, coOwner, idChecked, checks [{ no, date, amount, status, at, returnedAt, payId, note }],
+     signId / sentAt / signedAt / signedName (the agreement in the signing app), card (set by the server when the customer saves it). */
+  function planOf(j) { return j && j.plan && !Array.isArray(j.plan) && Array.isArray(j.plan.checks) ? j.plan : null; }
+  function planOpen(j) { const p = planOf(j); return !!p && p.checks.some((x) => x.status !== 'cleared' && x.status !== 'charged'); }
+  const planDay = (s) => { const d = parseLocal(String(s || '').slice(0, 10)); return d ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : ''; };
+  const isoDay = (iso) => (iso ? ymd(new Date(iso)) : '');
+  // A returned check must be replaced within 5 calendar days of the notice (marked returned = notice day).
+  function cureBy(x) { if (!x.returnedAt) return ''; const d = new Date(x.returnedAt); d.setDate(d.getDate() + 5); return ymd(d); }
+  function planSplit(total, down, n) {
+    const rest = r2(total - down), each = Math.floor((rest / n) * 100) / 100;
+    const out = Array(n).fill(each); out[n - 1] = r2(rest - each * (n - 1));
+    return out;
+  }
+  const planCopy = async (t, what) => { try { await navigator.clipboard.writeText(t); toast(what + ' copied'); } catch (e) { prompt('Copy this:', t); } };
+  function planTodosFor(j, today) {
+    const p = planOf(j); if (!p) return [];
+    const out = [];
+    p.checks.forEach((x, i) => {
+      const lab = 'check ' + (x.no ? '#' + x.no : (i + 1) + ' of ' + p.checks.length) + ' (' + money(x.amount) + ')';
+      if (x.status === 'waiting' && x.date && x.date <= today) out.push({ kind: 'plan', text: 'Payment plan: deposit ' + lab + (x.date < today ? ' — it was due ' + planDay(x.date) : ' today') });
+      if (x.status === 'deposited' && x.at && daysSince(x.at) >= 7) out.push({ kind: 'plan', text: 'Payment plan: did ' + lab + ' clear? Mark it cleared or returned' });
+      if (x.status === 'returned') {
+        const by = cureBy(x);
+        out.push({ kind: 'plan', text: by && by < today ? 'Payment plan: returned ' + lab + ' not replaced' + (p.card ? ' — charge the backup card' : '') : 'Payment plan: ' + lab + ' was returned — new check due by ' + planDay(by) });
+      }
+    });
+    return out;
+  }
+
+  // Set up / change the plan: down payment, how many checks, and each check's number, date and amount (dates picked by hand).
+  function openPlan(c, j) {
+    const old = planOf(j);
+    const total = r2(totalOf(j));
+    if (!(total > 0)) { toast('Add the price on the job first.', { bad: true }); return; }
+    const down0 = old ? moneyNum(old.down) : (moneyNum(j.deposit) || r2(total / 2));
+    let checks = old ? old.checks.map((x) => Object.assign({}, x)) : planSplit(total, down0, 3).map((a) => ({ no: '', date: '', amount: String(a), status: 'waiting' }));
+    const html = '<form id="plform" novalidate>' +
+      (old && old.signedAt ? '<div class="warn-box">This plan is already signed. Changes here don’t change the signed agreement — send a new one if the terms change.</div>'
+        : old && old.signId ? '<div class="warn-box">The agreement was already sent. If you change the plan, tap “Send a new version” so the customer signs the new terms.</div>' : '') +
+      '<div class="grid g3"><div class="f"><span>Total contract price</span><div class="balance">' + esc(money(total)) + '</div></div>' +
+        '<label class="f">Down payment <span class="hint">any amount</span><input name="down" inputmode="decimal" value="' + esc(money(down0)) + '" autocomplete="off"></label>' +
+        '<label class="f">Number of checks<select name="n">' + [1, 2, 3, 4, 5, 6].map((n) => '<option' + (n === checks.length ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label></div>' +
+      '<p class="muted small" id="plrest" style="margin:8px 0 10px"></p>' +
+      '<div id="plrows"></div>' +
+      '<p class="muted small" style="margin:6px 0 0">Pick each check’s deposit date. The check numbers can be added later, when you get the checks.</p>' +
+      '<div class="grid g2" style="margin-top:12px"><label class="f">Co-owner <span class="hint">optional</span><input name="coOwner" value="' + esc(old ? old.coOwner : '') + '" autocomplete="off"></label>' +
+        '<label class="check" style="align-self:end"><input type="checkbox" name="idChecked"' + (old && old.idChecked ? ' checked' : '') + '><span>Photo ID checked in person</span></label></div>' +
+      '<p class="err" id="plerr"></p><div class="row" style="margin-top:8px"><button class="btn primary" id="plsave">Save plan</button><button type="button" class="btn" data-close>Cancel</button>' +
+        (old ? '<span class="spacer"></span><button type="button" class="btn link danger-link" id="pldel">Remove plan</button>' : '') + '</div></form>';
+    const m = openModal((old ? 'Payment plan · ' : 'New payment plan · ') + c.name, html, { sticky: true });
+    m.querySelector('.modal').classList.add('wide');
+    const f = $('#plform', m);
+    const rest = () => r2(total - moneyNum(f.down.value));
+    const sum = () => {
+      const s = r2(checks.reduce((a, x) => a + moneyNum(x.amount), 0)), r = rest();
+      $('#plrest', m).innerHTML = 'Down payment = <b>' + Math.round((moneyNum(f.down.value) / total) * 1000) / 10 + '%</b> of the total · remaining: <b>' + esc(money(r)) + '</b> · the checks add up to <b' + (Math.abs(s - r) > 0.004 ? ' class="bad"' : '') + '>' + esc(money(s)) + '</b>';
+    };
+    const drawRows = () => {
+      const dis = (x) => (x.status !== 'waiting' ? ' disabled' : '');
+      $('#plrows', m).innerHTML = '<div class="plan-rows"><div class="plan-rh"><span>#</span><span>Check number</span><span>Deposit date</span><span>Amount</span></div>' + checks.map((x, i) =>
+        '<div class="plan-r"><span class="muted">' + (i + 1) + '</span>' +
+        '<input data-k="no" data-i="' + i + '" value="' + esc(x.no) + '" placeholder="later is fine" autocomplete="off" aria-label="Check ' + (i + 1) + ' number"' + dis(x) + '>' +
+        '<input type="date" data-k="date" data-i="' + i + '" value="' + esc(x.date) + '" aria-label="Check ' + (i + 1) + ' deposit date"' + dis(x) + '>' +
+        '<input inputmode="decimal" data-k="amount" data-i="' + i + '" value="' + esc(x.amount ? money(x.amount) : '') + '" autocomplete="off" aria-label="Check ' + (i + 1) + ' amount"' + dis(x) + '></div>').join('') + '</div>';
+      $$('[data-k]', m).forEach((inp) => { inp.oninput = () => { const x = checks[Number(inp.dataset.i)]; x[inp.dataset.k] = inp.dataset.k === 'amount' ? String(moneyNum(inp.value)) : inp.value.trim(); sum(); }; });
+      sum();
+    };
+    // A new down payment or number of checks splits the rest evenly again (checks already deposited keep their amount).
+    const resplit = () => {
+      const n = Number(f.n.value), amts = planSplit(total, moneyNum(f.down.value), n);
+      const keep = checks.slice(0, n);
+      while (keep.length < n) keep.push({ no: '', date: '', amount: '', status: 'waiting' });
+      checks = keep.map((x, i) => (x.status === 'waiting' ? Object.assign(x, { amount: String(amts[i]) }) : x));
+      drawRows();
+    };
+    f.down.addEventListener('change', resplit);
+    f.down.addEventListener('input', sum);
+    f.n.addEventListener('change', resplit);
+    drawRows();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $('#plerr', m); err.textContent = '';
+      const down = moneyNum(f.down.value);
+      if (down < 0 || down >= total) { err.textContent = 'The down payment must be less than the total.'; return; }
+      if (checks.some((x) => !(moneyNum(x.amount) > 0))) { err.textContent = 'Every check needs an amount.'; return; }
+      const s = r2(checks.reduce((a, x) => a + moneyNum(x.amount), 0));
+      if (Math.abs(s - rest()) > 0.004) { err.textContent = 'The checks add up to ' + money(s) + ', but the remaining balance is ' + money(rest()) + '.'; return; }
+      const ds = checks.map((x) => x.date).filter(Boolean);
+      if (ds.some((d, i) => i && d < ds[i - 1])) { err.textContent = 'The deposit dates should go in order.'; return; }
+      const plan = Object.assign({}, old || {}, { down: String(down), coOwner: f.coOwner.value.trim(), idChecked: f.idChecked.checked, checks, by: (old && old.by) || S.user.id });
+      const btn = $('#plsave', m); btn.disabled = true; btn.textContent = 'Saving…';
+      try {
+        const out = await api('saveJob', { job: { id: j.id, customerId: c.id, plan }, quiet: true });
+        Object.assign(j, out.job); saveCache();
+        closeModal(); toast('Payment plan saved');
+        noteLater(c.id, j.id, 'note', (old ? 'Payment plan changed: ' : 'Payment plan set up: ') + money(down) + ' down + ' + checks.length + ' check' + (checks.length > 1 ? 's' : '') + ' (' + checks.map((x) => money(x.amount) + (x.date ? ' on ' + planDay(x.date) : '')).join(', ') + ')');
+        drawPlan(c, j);
+      } catch (e2) { err.textContent = e2.message; btn.disabled = false; btn.textContent = 'Save plan'; }
+    };
+    const del = $('#pldel', m);
+    if (del) del.onclick = async () => {
+      if (!confirm('Remove the payment plan from this job?' + (old.signedAt ? '\n\nThe signed agreement stays in Google Drive.' : ''))) return;
+      try {
+        if (old.signId && !old.signedAt) { try { await sapi('turnOff', { id: old.signId }); } catch (e3) { /* already off */ } }
+        const out = await api('saveJob', { job: { id: j.id, customerId: c.id, plan: { off: true } }, quiet: true });
+        Object.assign(j, out.job); saveCache(); closeModal(); toast('Payment plan removed');
+        noteLater(c.id, j.id, 'note', 'Payment plan removed');
+        drawPlan(c, j);
+      } catch (e2) { toast(e2.message, { bad: true }); }
+    };
+  }
+
+  function drawPlan(c, j) {
+    const box = $('#plan-body'); if (!box) return;
+    let p = planOf(j);
+    if (!p) {
+      box.innerHTML = '<div class="row"><span class="muted small" style="flex:1 1 260px">No payment plan. Use it when the customer pays part now and the rest with post-dated checks (0% interest).</span><button type="button" class="btn" id="plnew">Set up payment plan</button></div>';
+      $('#plnew').onclick = () => openPlan(c, j);
+      return;
+    }
+    const total = r2(totalOf(j)), down = moneyNum(p.down), rest = r2(total - down), today = todayStr();
+    const rec = p.signId && S.signRecs[p.signId];
+    // Signed = saved on the plan, or already signed in the signing app (the plan catches up on the next check).
+    const recSigned = rec && rec.status === 'signed';
+    const ag = p.signedAt || recSigned ? 'signed' : p.signId ? 'sent' : 'none';
+    if (!p.signedAt && recSigned) p = Object.assign({}, p, { signedAt: new Date(rec.signedAt || Date.now()).toISOString(), signedName: rec.signedName || '' });
+    const noDates = p.checks.some((x) => !x.date);
+    const canText = crOn() && !!smsNumber(c);
+    const row = (title, sub, btns, ok) => '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">' + title + '</div><div class="doc-s' + (ok ? ' ok' : '') + '">' + sub + '</div></div><div class="doc-b">' + (btns || '') + '</div></div>';
+    const agRow = row('Installment payment agreement',
+      ag === 'signed' ? '✓ Signed' + (p.signedName ? ' by ' + esc(p.signedName) : '') + ' · ' + esc(planDay(isoDay(p.signedAt)))
+        : ag === 'sent' ? 'Sent ' + esc(planDay(isoDay(p.sentAt))) + ' · waiting for the signature' + (rec && rec.opens ? ' · opened ' + rec.opens + '×' : '')
+        : noDates ? 'Pick the deposit date of every check first (Edit plan)' : 'Not sent yet',
+      ag === 'signed' ? (rec && rec.signedUrl ? '<a class="btn" href="' + esc(rec.signedUrl) + '" target="_blank" rel="noopener">Signed PDF</a>' : '')
+        : ag === 'sent' ? '<button type="button" class="btn" data-pl="open">Sign on this phone</button>' + (canText ? '<button type="button" class="btn" data-pl="text">Text link</button>' : '') +
+          '<button type="button" class="btn" data-pl="copy">Copy link</button>' + (c.email ? '<button type="button" class="btn" data-pl="email">Email link</button>' : '') + '<button type="button" class="btn link" data-pl="send">Send a new version</button>'
+        : '<button type="button" class="btn" data-pl="preview">Preview PDF</button><button type="button" class="btn primary" data-pl="send"' + (noDates ? ' disabled' : '') + '>Make it ready to sign</button>',
+      ag === 'signed');
+    const cardRow = row('Backup card (Square)',
+      p.card ? '✓ ' + esc(p.card.brand + ' ending ' + p.card.last4) + (p.card.exp ? ' · exp ' + esc(p.card.exp) : '') + ' · saved ' + esc(planDay(isoDay(p.card.savedAt))) + (p.card.env && p.card.env !== 'production' ? ' · TEST' : '')
+        : 'Not saved yet — the customer enters it on Square’s secure page',
+      p.card ? '' : '<button type="button" class="btn" data-pl="cardopen">Open on this phone</button>' + (canText ? '<button type="button" class="btn" data-pl="cardtext">Text link</button>' : '') + '<button type="button" class="btn" data-pl="cardcopy">Copy link</button>',
+      !!p.card);
+    const checkRows = p.checks.map((x, i) => {
+      const a = ' data-i="' + i + '"';
+      let s = '', b = '';
+      if (x.status === 'waiting') {
+        s = x.date ? (x.date <= today ? '<b>Deposit ' + (x.date < today ? 'now — it was due ' + esc(planDay(x.date)) : 'today') + '</b>' : 'Deposit on ' + esc(planDay(x.date))) : 'No deposit date yet';
+        b = '<button type="button" class="btn" data-plc="deposited"' + a + '>Deposited</button><button type="button" class="btn" data-plc="cleared"' + a + '>Cleared</button><button type="button" class="btn link danger-link" data-plc="returned"' + a + '>Returned</button>';
+      } else if (x.status === 'deposited') {
+        s = 'Deposited ' + esc(planDay(isoDay(x.at))) + ' · waiting to clear';
+        b = '<button type="button" class="btn primary" data-plc="cleared"' + a + '>Cleared</button><button type="button" class="btn link danger-link" data-plc="returned"' + a + '>Returned</button>';
+      } else if (x.status === 'returned') {
+        const by = cureBy(x);
+        s = '<span class="bad">Returned ' + esc(planDay(isoDay(x.returnedAt))) + '</span> · new check due by ' + esc(planDay(by)) + (by < today ? ' (passed)' : '');
+        b = (smsNumber(c) ? '<button type="button" class="btn" data-plc="notice"' + a + '>Text notice</button>' : '') + '<button type="button" class="btn" data-plc="replaced"' + a + '>Got a new check</button>' +
+          (p.card ? '<button type="button" class="btn primary" data-plc="charge"' + a + '>Charge backup card</button>' : '');
+      } else if (x.status === 'cleared') s = '<span class="ok">✓ Cleared ' + esc(planDay(isoDay(x.at))) + ' · payment recorded</span>';
+      else if (x.status === 'charged') s = '<span class="ok">✓ Charged to the backup card ' + esc(planDay(isoDay(x.at))) + '</span>';
+      return '<div class="docrow"><div style="min-width:0;flex:1 1 220px"><div class="doc-t">Check ' + (i + 1) + (x.no ? ' · #' + esc(x.no) : '') + ' · ' + esc(money(x.amount)) + '</div><div class="doc-s">' + s + '</div>' +
+        (x.note ? '<div class="doc-s">' + esc(x.note) + '</div>' : '') + '</div><div class="doc-b">' + b + '</div></div>';
+    }).join('');
+    const got = r2(p.checks.filter((x) => x.status === 'cleared' || x.status === 'charged').reduce((t, x) => t + moneyNum(x.amount), 0));
+    box.innerHTML = '<div class="paysum"><span>Total <b>' + esc(money(total)) + '</b></span><span>Down <b>' + esc(money(down)) + '</b></span><span>' + p.checks.length + ' check' + (p.checks.length > 1 ? 's' : '') + ' <b>' + esc(money(rest)) + '</b></span>' +
+        (got >= rest - 0.004 ? '<span class="ok">✓ All checks collected</span>' : '<span>Collected <b>' + esc(money(got)) + '</b></span>') + '</div>' +
+      agRow + cardRow + checkRows +
+      '<div class="row" style="margin-top:10px"><button type="button" class="btn" id="pledit">Edit plan</button><span class="muted small">' + [p.coOwner ? 'Co-owner: ' + esc(p.coOwner) : '', p.idChecked ? 'Photo ID checked' : ''].filter(Boolean).join(' · ') + '</span></div>';
+    $('#pledit').onclick = () => openPlan(c, j);
+    $$('[data-pl]', box).forEach((b) => { b.onclick = () => planAction(c, j, b.dataset.pl, b); });
+    $$('[data-plc]', box).forEach((b) => { b.onclick = () => planCheckAction(c, j, Number(b.dataset.i), b.dataset.plc, b); });
+  }
+
+  async function planAction(c, j, what, b) {
+    const p = planOf(j); if (!p) return;
+    if (what === 'preview' || what === 'send') {
+      if (what === 'send' && !(await ensureMySig())) return;
+      const label = b.textContent; b.disabled = true; b.textContent = 'Making the PDF…';
+      try {
+        const built = await buildPlanAgreement(c, j, p);
+        if (what === 'preview') { openPdf(built.bytes, 'Installment Agreement - ' + c.name + '.pdf'); return; }
+        b.textContent = 'Sending…';
+        if (p.signId && !p.signedAt) { try { await sapi('turnOff', { id: p.signId }); } catch (e) { /* already off */ } }
+        const r = await sapi('create', { customer: c.name, email: c.email || '', phone: firstPhone(c.phone) || c.phone || '', address: c.address || '', title: 'Installment Payment Agreement', scheduled: '', pdf: bytesToB64(built.bytes), pages: built.pages, fields: built.fields }, 90000);
+        const ag = r.agreement; S.signRecs[ag.id] = ag;
+        const out = await api('saveJob', { job: { id: j.id, customerId: c.id, plan: Object.assign({}, p, { signId: ag.id, sentAt: new Date().toISOString(), signedAt: '', signedName: '' }) }, quiet: true });
+        Object.assign(j, out.job); saveCache();
+        noteLater(c.id, j.id, 'doc', 'Installment payment agreement ready to sign (' + money(p.down) + ' down + ' + p.checks.length + ' checks)');
+        toast('Ready to sign — sign on this phone, or text or email the link');
+        drawPlan(c, j);
+      } catch (e) { toast(e.message, { bad: true }); }
+      finally { if (document.body.contains(b)) { b.disabled = false; b.textContent = label; } }
+      return;
+    }
+    if (what === 'open') { window.open(signLinkOf(p.signId), '_blank', 'noopener'); return; }
+    if (what === 'copy') return planCopy(signLinkOf(p.signId), 'Signing link');
+    if (what === 'text') return openTexter(c, j, '', { label: 'Payment plan agreement', text: 'Hi ' + firstName(c) + ', here is your Attic Safe payment plan agreement to review and sign: ' + signLinkOf(p.signId) });
+    if (what === 'email') {
+      b.disabled = true;
+      try { await sapi('emailLink', { id: p.signId }); toast('Emailed to ' + c.email); noteLater(c.id, j.id, 'doc', 'Installment payment agreement emailed to ' + c.email); }
+      catch (e) { toast(e.message, { bad: true }); }
+      b.disabled = false; return;
+    }
+    if (what.indexOf('card') === 0) {
+      b.disabled = true;
+      try {
+        const r = await api('planCardLink', { jobId: j.id });
+        if (r.job) { Object.assign(j, r.job); saveCache(); }
+        if (what === 'cardopen') window.open(r.url, '_blank', 'noopener');
+        if (what === 'cardcopy') planCopy(r.url, 'Card link');
+        if (what === 'cardtext') openTexter(c, j, '', { label: 'Backup card link', text: 'Hi ' + firstName(c) + ', add the backup card for your Attic Safe payment plan here: ' + r.url });
+      } catch (e) { toast(e.message, { bad: true }); }
+      if (document.body.contains(b)) b.disabled = false;
+    }
+  }
+
+  async function planCheckAction(c, j, i, what, b) {
+    const p = planOf(j), x = p && p.checks[i]; if (!x) return;
+    const lab = 'check ' + (i + 1) + ' of ' + p.checks.length + (x.no ? ' (#' + x.no + ')' : '');
+    if (what === 'notice') return openTexter(c, j, '', { label: 'Returned check notice', text: 'Hi ' + firstName(c) + ', this is ' + myFirst() + ' with Attic Safe. Your check' + (x.no ? ' #' + x.no : '') + ' for ' + money(x.amount) + ' was returned. Please replace it by ' + planDay(cureBy(x)) + '. Thank you!' });
+    if (what === 'charge') return openPlanCharge(c, j, i);
+    const save = async (nx, note) => {
+      const checks = p.checks.map((y, k) => (k === i ? Object.assign({}, y, nx) : y));
+      const out = await api('saveJob', { job: { id: j.id, customerId: c.id, plan: Object.assign({}, planOf(j) || p, { checks }) }, quiet: true });
+      Object.assign(j, out.job); saveCache();
+      if (note) noteLater(c.id, j.id, 'note', note);
+      drawPlan(c, j);
+    };
+    b.disabled = true;
+    try {
+      if (what === 'deposited') await save({ status: 'deposited', at: new Date().toISOString() }, 'Payment plan: deposited ' + lab + ' ' + money(x.amount));
+      if (what === 'returned') {
+        if (!confirm('Mark ' + lab + ' as returned (bounced)?\n\nThe customer has 5 days from your notice to replace it.')) { b.disabled = false; return; }
+        await save({ status: 'returned', returnedAt: new Date().toISOString() }, 'Payment plan: ' + lab + ' ' + money(x.amount) + ' was returned');
+      }
+      if (what === 'replaced') {
+        const no = prompt('Number of the new check? (you can leave it empty)', '');
+        if (no === null) { b.disabled = false; return; }
+        await save({ status: 'waiting', no: no.trim(), date: todayStr(), returnedAt: '', note: 'Replaces returned check' + (x.no ? ' #' + x.no : '') },
+          'Payment plan: got a new check' + (no.trim() ? ' #' + no.trim() : '') + ' for ' + lab);
+      }
+      if (what === 'cleared') {
+        const ref = String(x.no || prompt('Check number? (for the payment record)', '') || '').trim();
+        if (!ref) { toast('The check number is needed to record the payment.', { bad: true }); b.disabled = false; return; }
+        const pr = await api('recordPayment', { customerId: c.id, jobId: j.id, kind: 'balance', method: 'check', ref, amount: String(x.amount),
+          forText: 'Installment ' + (i + 1) + ' of ' + p.checks.length + ' (payment plan)', clientId: 'pl' + p.id + 'c' + i + (x.note ? 'r' : ''), sendReceipt: false });
+        if (pr.payment) { const l = S.pays[c.id] || (S.pays[c.id] = []); if (!l.some((y) => y.id === pr.payment.id)) l.push(pr.payment); }
+        if (pr.job) Object.assign(j, pr.job);
+        await save({ status: 'cleared', no: ref, at: new Date().toISOString(), payId: pr.payment ? pr.payment.id : '' });
+        delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j);
+        toast('✓ Check cleared — payment recorded');
+      }
+    } catch (e) { toast(e.message, { bad: true }); }
+    if (document.body.contains(b)) b.disabled = false;
+  }
+
+  function openPlanCharge(c, j, i) {
+    const p = planOf(j), x = p.checks[i], by = cureBy(x), early = !!by && by >= todayStr();
+    const m = openModal('Charge the backup card · ' + c.name, '<form id="pcform">' +
+      '<p style="margin:0 0 10px">' + esc(p.card.brand + ' ending ' + p.card.last4) + ' · check ' + (i + 1) + ' of ' + p.checks.length + ': <b>' + esc(money(x.amount)) + '</b></p>' +
+      (early ? '<div class="warn-box">The 5 days to replace the check end ' + esc(planDay(by)) + '. The agreement allows charging the card only after that.</div>' : '') +
+      '<label class="f">Returned-check fee <span class="hint">optional · Texas allows up to $30</span><input name="fee" inputmode="decimal" placeholder="$0" autocomplete="off"></label>' +
+      '<p class="muted small" id="pctot" style="margin:8px 0 0">Total charge: <b>' + esc(money(x.amount)) + '</b></p>' +
+      '<p class="err" id="pcerr"></p><div class="row" style="margin-top:8px"><button class="btn primary" id="pcgo"' + (early ? ' disabled' : '') + '>Charge ' + esc(money(x.amount)) + '</button><button type="button" class="btn" data-close>Cancel</button></div></form>');
+    const f = $('#pcform', m);
+    const tot = () => r2(moneyNum(x.amount) + moneyNum(f.fee.value));
+    f.fee.oninput = () => { $('#pctot', m).innerHTML = 'Total charge: <b>' + esc(money(tot())) + '</b>'; $('#pcgo', m).textContent = 'Charge ' + money(tot()); };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const err = $('#pcerr', m); err.textContent = '';
+      if (moneyNum(f.fee.value) > 30) { err.textContent = 'The returned-check fee can be at most $30.'; return; }
+      if (!confirm('Charge ' + money(tot()) + ' to ' + p.card.brand + ' ending ' + p.card.last4 + ' now?')) return;
+      const btn = $('#pcgo', m); btn.disabled = true; btn.textContent = 'Charging…';
+      try {
+        const r = await api('planCharge', { jobId: j.id, idx: i, fee: String(moneyNum(f.fee.value)) });
+        Object.assign(j, r.job); saveCache();
+        const l = S.pays[c.id] || (S.pays[c.id] = []); if (!l.some((y) => y.id === r.payment.id)) l.push(r.payment);
+        closeModal(); toast('✓ Charged ' + money(r.payment.amount) + ' to the backup card');
+        delete S.activity[c.id]; loadTimeline(c.id); drawPays(c, j); drawPlan(c, j);
+      } catch (e2) { err.textContent = e2.message; btn.disabled = false; btn.textContent = 'Charge ' + money(tot()); }
+    };
+  }
+
+  // The agreement PDF (from the owner's paper form AS-IPA-001), signed in the signing app like the service agreement.
+  const PLAN_TERMS = [
+    'The remaining balance shall be paid according to the payment schedule above.',
+    'This is a 0% interest courtesy payment plan offered directly by Attic Safe.',
+    'Each post-dated check may be deposited on or after its scheduled date.',
+    'Returned payments must be replaced within five (5) calendar days after notice.',
+    'Returned checks may incur the maximum fee permitted by law.',
+    'Failure to cure a missed payment constitutes default.',
+    'Upon default, the entire unpaid balance may become immediately due.',
+    'Customer agrees to reasonable collection costs and attorneys\' fees where permitted by law.',
+    'Completion of contracted work does not waive payment obligations.',
+    'This Agreement is governed by Texas law.',
+    'If any provision is unenforceable, the remainder shall remain in effect.',
+    'This Agreement and the signed Service Agreement constitute the complete agreement.',
+  ];
+  const PLAN_ACK = ['I voluntarily requested this installment payment plan.', 'I understand my payment obligations.', 'I have provided the listed post-dated checks.',
+    'I authorize Attic Safe to deposit each check on or after its scheduled date.', 'I received a copy of this Agreement.'];
+  async function buildPlanAgreement(c, j, p) {
+    const st = S.settings || {};
+    const w = await pdfWriter(st.footerLine);
+    w.header('INSTALLMENT PAYMENT AGREEMENT');
+    w.text('0% Courtesy Financing Program', { font: w.F.bold, size: 12, color: w.navy, after: 4 });
+    const total = r2(totalOf(j)), down = moneyNum(p.down), rest = r2(total - down), n = p.checks.length;
+    const amts = p.checks.map((x) => moneyNum(x.amount)), same = amts.every((a) => Math.abs(a - amts[0]) < 0.005);
+    const colW = (w.W - 2 * w.M - 20) / 2, y0 = w.y;
+    w.rows([['Contractor', 'Attic Safe'], ['Address', '2511 Stenson Drive, Cedar Park, TX 78613'], ['Phone', PHONE], ['Email', 'atticsafe@gmail.com']], w.M, colW);
+    const yl = w.y; w.y = y0;
+    w.rows([['Agreement No.', (j.jobNo ? j.jobNo + '-' : '') + 'P'], ['Job No.', j.jobNo || '-'], ['Date', new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })]], w.M + colW + 20, colW);
+    w.y = Math.min(yl, w.y) - 4;
+    w.heading('CUSTOMER INFORMATION');
+    w.rows([['Customer Name', c.name], ['Co-Owner', p.coOwner || '-'], ['Service Address', c.address || '-'], ['Phone', firstPhone(c.phone) ? prettyPhone(firstPhone(c.phone)) : (c.phone || '-')],
+      ['Email', c.email || '-'], ['Photo ID', p.idChecked ? 'Checked in person by Attic Safe' : '-']], w.M, w.W - 2 * w.M);
+    w.heading('PAYMENT PLAN SUMMARY');
+    w.rows([['Total Contract Price', money(total)], ['Down Payment', money(down)], ['Remaining Balance', money(rest)], ['Interest', '0.00%'], ['Installments', String(n)],
+      ['Amount per Installment', same ? money(amts[0]) : 'See the check schedule below'], ['First Payment Due', p.checks[0] && p.checks[0].date ? fmtD(p.checks[0].date) : '-']], w.M, w.W - 2 * w.M);
+    w.heading('POST-DATED CHECK SCHEDULE');
+    const cx = [w.M, w.M + 50, w.M + 190, w.M + 350];
+    const line = w.L.rgb(0.85, 0.88, 0.9);
+    const trow = (cells, bold) => {
+      w.ensure(18); w.y -= 16;
+      cells.forEach((t, k) => w.page.drawText(pdfText(t), { x: cx[k], y: w.y + 3, size: 10, font: bold ? w.F.bold : w.F.reg, color: bold ? w.navy : w.ink }));
+      w.page.drawLine({ start: { x: w.M, y: w.y - 2 }, end: { x: w.W - w.M, y: w.y - 2 }, thickness: 0.5, color: line });
+    };
+    trow(['#', 'Check #', 'Deposit Date', 'Amount'], true);
+    p.checks.forEach((x, i) => trow([String(i + 1), x.no || '______________', x.date ? fmtD(x.date) : '-', money(x.amount)]));
+    w.y -= 8;
+    w.heading('BACKUP PAYMENT METHOD');
+    w.text('Backup card on file with Square: ' + (p.card ? p.card.brand + ' ending in ' + p.card.last4 : 'card ending in ________') + '. The Customer enters the card on Square\'s secure page; Attic Safe does not keep the full card number.', { size: 10, lh: 13.5, after: 4 });
+    w.text('AUTHORIZATION: The above payment method will only be used if a scheduled post-dated check is returned unpaid and is not replaced within five (5) calendar days after written or verbal notice from Attic Safe. By signing below, the Customer authorizes Attic Safe to charge only the unpaid installment together with any returned-check fee permitted by applicable Texas law.', { size: 9.5, lh: 12.5, after: 4 });
+    w.heading('TERMS & CONDITIONS');
+    PLAN_TERMS.forEach((t, k) => w.text((k + 1) + '. ' + t, { size: 9.5, lh: 12.5, after: 1 }));
+    w.heading('CUSTOMER ACKNOWLEDGEMENT');
+    w.text('By signing below, the Customer confirms:', { size: 9.5, lh: 12.5 });
+    PLAN_ACK.forEach((t) => w.text('-  ' + t, { size: 9.5, lh: 12.5, x: w.M + 8 }));
+    if (p.coOwner) w.text('Co-Owner: ' + p.coOwner, { size: 9.5, lh: 12.5, after: 2 });
+    const fields = w.signatures(S.user);
+    return w.finish(fields);
+  }
+
   // "Email receipt (again)": change what it's for, then send (a PDF receipt is attached).
   function openSendReceipt(c, j, p) {
     const m = openModal('Email the receipt · ' + (KIND_NAME[p.kind] || 'Payment') + ' ' + money(p.amount),
@@ -3406,8 +3768,10 @@
   function todosFor(j) {
     if (j.stage === 'lost') return [];
     const today = todayStr();
-    if (j.snoozeAt && j.snoozeAt > today) return [];
-    const d = daysSince(j.stageAt || j.createdAt), out = [];
+    // Payment plan checks come first and aren't hidden by "Done / In 3 days" (it's money).
+    const planTodos = planTodosFor(j, today);
+    if (j.snoozeAt && j.snoozeAt > today) return planTodos;
+    const d = daysSince(j.stageAt || j.createdAt), out = planTodos.slice();
     const insDay = j.inspectionAt ? j.inspectionAt.slice(0, 10) : '';
     if (j.stage === 'lead' && d >= 2) out.push({ kind: 'call', text: 'Lead for ' + Math.floor(d) + ' days — call back' });
     // An inspection whose time has passed (even earlier today) needs a proposal, not a reminder.
@@ -3426,7 +3790,7 @@
       out.push({ kind: 'workrem', until: dayAfter(nextWd.date), text: 'Work ' + (nextWd.date === today ? 'today' : 'tomorrow') + (nextWd.time ? ' at ' + hhmm(nextWd.time) : '') + ' — send a reminder' });
     if (j.stage === 'scheduled' && lastWd && lastWd.date < today) out.push({ kind: 'open', text: 'Last work day passed — mark completed' });
     if ((j.stage === 'completed' || j.stage === 'paid') && !j.reviewAt && d >= 2 && d < 60) out.push({ kind: 'review', text: 'Ask for a review' });
-    if (j.stage === 'completed' && d >= 3) out.push({ kind: 'open', text: 'Not marked paid yet' });
+    if (j.stage === 'completed' && d >= 3 && !planOpen(j)) out.push({ kind: 'open', text: 'Not marked paid yet' });
     return out;
   }
   async function snoozeJob(j, until, quiet) {
@@ -3437,7 +3801,7 @@
     const items = [];
     jobs.forEach((j) => todosFor(j).forEach((t) => items.push(Object.assign({ j }, t))));
     if (!items.length) return '';
-    const order = { reminder: 0, workrem: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
+    const order = { plan: 0, reminder: 0, workrem: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
     items.sort((a, b) => order[a.kind] - order[b.kind]);
     return '<section class="card todo" id="todo"><div class="row"><h2>To do</h2><span class="count">' + items.length + '</span><span class="muted small">Nothing is sent by itself — tap to text or email.</span></div>' +
       items.slice(0, 12).map((t, i) => {
@@ -3458,7 +3822,7 @@
   function bindTodos(jobs) {
     const items = [];
     jobs.forEach((j) => todosFor(j).forEach((t) => items.push(Object.assign({ j }, t))));
-    const order = { reminder: 0, workrem: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
+    const order = { plan: 0, reminder: 0, workrem: 0, followup: 1, call: 2, proposal: 3, review: 4, open: 5 };
     items.sort((a, b) => order[a.kind] - order[b.kind]);
     $$('[data-todo]').forEach((b) => {
       b.onclick = async () => {
