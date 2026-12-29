@@ -3,7 +3,7 @@
   'use strict';
 
   const API = (window.CRM_CONFIG && window.CRM_CONFIG.API_URL) || '';
-  const APP_VERSION = '3.2.0';
+  const APP_VERSION = '3.2.1';
   const STAGES = [
     { id: 'lead', name: 'Lead' },
     { id: 'inspection', name: 'Inspection' },
@@ -32,7 +32,8 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
-  const money = (v) => (v === '' || v == null || isNaN(Number(v)) ? '' : '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+  // Whole dollars show as "$9,143"; cents always show two digits ("$914.30", not "$914.3").
+  const money = (v) => (v === '' || v == null || isNaN(Number(v)) ? '' : '$' + Number(v).toLocaleString('en-US', { minimumFractionDigits: Math.round(Number(v) * 100) % 100 ? 2 : 0, maximumFractionDigits: 2 }));
   const plusMoney = (v) => { const n = Number(v) || 0; return (n < 0 ? '-' : '+') + money(Math.abs(n)); };
   // Change orders: extra work found after the job started. Only signed ones count toward the total.
   function coList(j) { return j && Array.isArray(j.changeOrders) ? j.changeOrders : []; }
